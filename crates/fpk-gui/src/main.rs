@@ -231,7 +231,8 @@ impl FpkApp {
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new("INSTALLED INSTANCES").size(12.0).strong().color(MUTED));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let count = fpk_core::game_dir().ok().and_then(|path| std::fs::read_dir(path.join("instances")).ok()).map(|entries| entries.filter_map(Result::ok).filter(|entry| entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false)).count()).unwrap_or(0);\n                ui.label(egui::RichText::new(format!("{count} profiles")).size(12.0).color(MUTED));
+                let count = fpk_core::game_dir().ok().and_then(|path| std::fs::read_dir(path.join("instances")).ok()).map(|entries| entries.filter_map(Result::ok).filter(|entry| entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false)).count()).unwrap_or(0);
+                ui.label(egui::RichText::new(format!("{count} profiles")).size(12.0).color(MUTED));
             });
         });
         ui.add_space(10.0);
