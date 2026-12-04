@@ -1,4 +1,5 @@
 use eframe::egui;
+use fpk_core::config::{load_config, save_config, LauncherConfig};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 
@@ -25,15 +26,16 @@ struct FpkApp {
 
 impl Default for FpkApp {
     fn default() -> Self {
+        let config = load_config().unwrap_or_default();
         Self {
-            version: DEFAULT_VERSION.into(),
-            username: "Player".into(),
+            version: config.version,
+            username: config.username,
             status: "Ready to play. Install the game files first.".into(),
             busy: false,
             receiver: None,
             selected_page: 0,
             search: String::new(),
-            instance_name: "Survival".into(),
+            instance_name: config.instance_name,
             available_versions: Vec::new(),
         }
     }
@@ -299,6 +301,7 @@ impl FpkApp {
 impl eframe::App for FpkApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_task();
+        let saved_values = (self.version.clone(), self.username.clone(), self.instance_name.clone());
         ctx.request_repaint_after(std::time::Duration::from_millis(150));
         let mut style = (*ctx.style()).clone();
         style.visuals.dark_mode = true;
@@ -335,6 +338,18 @@ impl eframe::App for FpkApp {
                 ui.label(egui::RichText::new("Microsoft account authentication is not implemented yet. Offline mode cannot join authenticated online servers.").size(10.0).color(MUTED));
             });
         });
+
+        let current_values = (self.version.clone(), self.username.clone(), self.instance_name.clone());
+        if current_values != saved_values {
+            let config = LauncherConfig {
+                version: current_values.0,
+                username: current_values.1,
+                instance_name: current_values.2,
+            };
+            if let Err(error) = save_config(&config) {
+                self.status = format!("Could not save settings: {error:#}");
+            }
+        }
     }
 }
 
