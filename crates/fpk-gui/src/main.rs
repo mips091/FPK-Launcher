@@ -10,7 +10,7 @@ const PANEL_2: egui::Color32 = egui::Color32::from_rgb(36, 40, 48);
 const GREEN: egui::Color32 = egui::Color32::from_rgb(231, 171, 83);
 const MUTED: egui::Color32 = egui::Color32::from_rgb(158, 164, 176);
 
-enum TaskMessage { Status(String), Versions(Result<Vec<(String, String)>, String>), Finished(Result<(), String>) }
+enum TaskMessage { Status(String), Versions(Result<Vec<(String, String)>, String>), ProfileInstalled(String), Finished(Result<(), String>) }
 
 struct FpkApp {
     version: String,
@@ -103,7 +103,7 @@ impl FpkApp {
                     let _ = tx.send(TaskMessage::Status("Fetching Fabric Loader profile...".into()));
                     fpk_core::install_fabric_for_instance(&version, &instance_name).await
                         .map(|profile| {
-                            let _ = tx.send(TaskMessage::Status(format!("Fabric profile ready: {profile}")));
+                            let _ = tx.send(TaskMessage::ProfileInstalled(profile));
                         })
                 }).map_err(|error| format!("{error:#}")),
                 Err(error) => Err(error.to_string()),
@@ -147,6 +147,10 @@ impl FpkApp {
                         self.status = format!("Loaded {} versions from Mojang.", self.available_versions.len());
                     }
                     TaskMessage::Versions(Err(e)) => self.status = format!("Could not load versions: {e}"),
+                    TaskMessage::ProfileInstalled(profile) => {
+                        self.version = profile.clone();
+                        self.status = format!("Fabric installed and selected: {profile}");
+                    },
                     TaskMessage::Finished(Ok(())) => { self.status = "Task completed successfully.".into(); finished = true; }
                     TaskMessage::Finished(Err(e)) => { self.status = format!("Error: {e}"); finished = true; }
                 }
