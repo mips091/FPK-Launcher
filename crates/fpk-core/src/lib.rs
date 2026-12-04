@@ -248,6 +248,45 @@ fn java_executable() -> Result<PathBuf> {
     Ok(PathBuf::from(if cfg!(windows) { "java.exe" } else { "java" }))
 }
 
+fn parse_java_major(version_output: &str) -> Option<u32> {
+    let marker = version_output.find('"')?;
+    let version = &version_output[marker + 1..];
+    let version = version.split('"').next()?;
+    let mut parts = version.split('.');
+    let first = parts.next()?.parse::<u32>().ok()?;
+    if first == 1 {
+        parts.next()?.parse::<u32>().ok()
+    } else {
+        Some(first)
+    }
+}
+
+fn validate_java(java: &Path, required_major: Option<u32>) -> Result<Option<u32>> {
+    let output = std::process::Command::new(java)
+        .arg("-version")
+        .output()
+        .with_context(|| format!("could not run Java at {}; install a compatible Java runtime and ensure it is on PATH", java.display()))?;
+    if !output.status.success() {
+        anyhow::bail!("Java at {} returned an error for -version", java.display());
+    }
+    let version_text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let detected = parse_java_major(&version_text)
+        .context("could not determine Java version; check the runtime selected by JAVA_HOME or PATH")?;
+    if let Some(required) = required_major {
+        if detected < required {
+            anyhow::bail!(
+                "Minecraft requires Java {required} or newer, but FPK selected Java {detected} ({}). Install a newer runtime or update JAVA_HOME.",
+                java.display()
+            );
+        }
+    }
+    Ok(Some(detected))
+}
+
 fn collect_jars(directory: &Path, output: &mut Vec<String>) -> Result<()> {
     if !directory.exists() { return Ok(()); }
     for entry in std::fs::read_dir(directory)? {
@@ -389,6 +428,11 @@ pub fn launch_game_with_memory(version: &str, username: &str, memory_gb: u8) -> 
     let game: Vec<String> = game.into_iter().map(expand).collect();
     let main_class = metadata.get("mainClass").and_then(|v| v.as_str()).context("version metadata has no mainClass")?;
     let java = java_executable()?;
+    let required_java = metadata.get("javaVersion")
+        .and_then(|value| value.get("majorVersion"))
+        .and_then(|value| value.as_u64())
+        .map(|major| major as u32);
+    let detected_java = validate_java(&java, required_java)?;
 
     let log_dir = root.join("logs");
     std::fs::create_dir_all(&log_dir)?;
@@ -397,6 +441,9 @@ pub fn launch_game_with_memory(version: &str, username: &str, memory_gb: u8) -> 
         .with_context(|| format!("could not create launch log at {}", log_path.display()))?;
     writeln!(log_file, "FPK launch: Minecraft {version}, username {username}")?;
     writeln!(log_file, "Java executable: {}", java.display())?;
+    if let Some(major) = detected_java {
+        writeln!(log_file, "Java major version: {major}")?;
+    }
     let stderr_file = log_file.try_clone()?;
 
     let child = std::process::Command::new(&java)
@@ -412,4 +459,26 @@ pub fn launch_game_with_memory(version: &str, username: &str, memory_gb: u8) -> 
     println!("Started Minecraft {version} as offline profile '{username}' (PID {}). Log: {}",
         child.id(), log_path.display());
     Ok(())
+}
+
+
+#[cfg(test)]
+mod java_version_tests {
+    use super::parse_java_major;
+
+    #[test]
+    fn parses_modern_java_versions() {
+        assert_eq!(parse_java_major("openjdk version \"21.0.2\" 2024-01-16"), Some(21));
+        assert_eq!(parse_java_major("java version \"17.0.10\" 2024-01-16"), Some(17));
+    }
+
+    #[test]
+    fn parses_legacy_java_versions() {
+        assert_eq!(parse_java_major("java version \"1.8.0_402\""), Some(8));
+    }
+
+    #[test]
+    fn rejects_unrecognized_java_version_output() {
+        assert_eq!(parse_java_major("not a java version"), None);
+    }
 }
