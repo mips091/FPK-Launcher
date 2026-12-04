@@ -22,6 +22,7 @@ struct FpkApp {
     search: String,
     instance_name: String,
     memory_gb: u8,
+    java_path: String,
     available_versions: Vec<(String, String)>,
 }
 
@@ -38,6 +39,7 @@ impl Default for FpkApp {
             search: String::new(),
             instance_name: config.instance_name,
             memory_gb: config.memory_gb.clamp(2, 8),
+            java_path: config.java_path,
             available_versions: Vec::new(),
         }
     }
@@ -49,6 +51,7 @@ impl FpkApp {
         let version = self.version.trim().to_owned();
         let username = self.username.trim().to_owned();
         let memory_gb = self.memory_gb;
+        let java_path = self.java_path.trim().to_owned();
         if version.is_empty() { self.status = "Version cannot be empty.".into(); return; }
         if launch && username.is_empty() { self.status = "Username cannot be empty.".into(); return; }
 
@@ -60,7 +63,8 @@ impl FpkApp {
         thread::spawn(move || {
             let result = if launch {
                 let _ = tx.send(TaskMessage::Status("Launching with temporary offline profile...".into()));
-                fpk_core::launch_game_with_memory(&version, &username, memory_gb).map_err(|e| format!("{e:#}"))
+                let selected_java = if java_path.is_empty() { None } else { Some(java_path.as_str()) };
+                fpk_core::launch_game_with_runtime(&version, &username, memory_gb, selected_java).map_err(|e| format!("{e:#}"))
             } else {
                 let _ = tx.send(TaskMessage::Status("Downloading Minecraft client...".into()));
                 match tokio::runtime::Runtime::new() {
@@ -295,6 +299,11 @@ impl FpkApp {
                 ui.label("Memory allocation");
                 ui.add(egui::Slider::new(&mut self.memory_gb, 2..=8).suffix(" GB"));
             });
+            ui.add_space(14.0);
+            ui.label("Java executable path (optional)");
+            ui.text_edit_singleline(&mut self.java_path);
+            ui.label(egui::RichText::new("Leave blank to use JAVA_HOME or Java from PATH. Example: /usr/lib/jvm/java-21-openjdk/bin/java").size(10.0).color(MUTED));
+            ui.add_space(12.0);
             ui.label("Offline username (temporary)");
             ui.text_edit_singleline(&mut self.username);
             ui.add_space(16.0);
@@ -309,7 +318,7 @@ impl FpkApp {
 impl eframe::App for FpkApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_task();
-        let saved_values = (self.version.clone(), self.username.clone(), self.instance_name.clone(), self.memory_gb);
+        let saved_values = (self.version.clone(), self.username.clone(), self.instance_name.clone(), self.memory_gb, self.java_path.clone());
         ctx.request_repaint_after(std::time::Duration::from_millis(150));
         let mut style = (*ctx.style()).clone();
         style.visuals.dark_mode = true;
@@ -347,13 +356,14 @@ impl eframe::App for FpkApp {
             });
         });
 
-        let current_values = (self.version.clone(), self.username.clone(), self.instance_name.clone(), self.memory_gb);
+        let current_values = (self.version.clone(), self.username.clone(), self.instance_name.clone(), self.memory_gb, self.java_path.clone());
         if current_values != saved_values {
             let config = LauncherConfig {
                 version: current_values.0,
                 username: current_values.1,
                 instance_name: current_values.2,
                 memory_gb: current_values.3,
+                java_path: current_values.4,
             };
             if let Err(error) = save_config(&config) {
                 self.status = format!("Could not save settings: {error:#}");
