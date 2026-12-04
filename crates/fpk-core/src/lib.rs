@@ -304,6 +304,11 @@ fn append_rule_argument(value: &serde_json::Value, output: &mut Vec<String>) {
 /// Process output is written to logs/fpk-launch.log for later troubleshooting.
 /// This is an offline profile bootstrap; Microsoft account authentication is not yet included.
 pub fn launch_game(version: &str, username: &str) -> Result<()> {
+    launch_game_with_memory(version, username, 4)
+}
+
+/// Launches Minecraft with a user-selected heap size (clamped to 2–8 GiB).
+pub fn launch_game_with_memory(version: &str, username: &str, memory_gb: u8) -> Result<()> {
     if username.trim().is_empty() { anyhow::bail!("username must not be empty"); }
     let root = game_dir()?;
     let version_dir = root.join("versions").join(version);
@@ -356,6 +361,10 @@ pub fn launch_game(version: &str, username: &str) -> Result<()> {
         jvm.extend(["-Xmx2G".to_owned(), "-Djava.library.path={natives_directory}".to_owned()]);
     }
     let mut jvm: Vec<String> = jvm.into_iter().map(expand).collect();
+    jvm.retain(|arg| !arg.starts_with("-Xmx") && !arg.starts_with("-Xms"));
+    let memory_gb = memory_gb.clamp(2, 8);
+    jvm.push("-Xms1G".to_owned());
+    jvm.push(format!("-Xmx{memory_gb}G"));
 
     let classpath_flag = jvm.iter().position(|arg| {
         arg == "-cp" || arg == "-classpath" || arg == "--class-path"
