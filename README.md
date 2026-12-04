@@ -44,3 +44,8 @@ cargo run -p fpk-cli -- launch --username Player
 ```
 
 **Limitations:** Microsoft account authentication is not implemented yet. The current `launch` command uses an offline profile for local testing; online multiplayer authentication is not provided.
+
+
+## Isolated instances
+
+The GUI stores each named instance under `<FPK_HOME>/instances/<instance-name>/` (or the platform data directory when `FPK_HOME` is unset). Each instance has its own `versions`, `assets`, `libraries`, `logs`, and native files, so installs and game data do not overwrite another instance. Instance folder names are normalized to safe directory names.
