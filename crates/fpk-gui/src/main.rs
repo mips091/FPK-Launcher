@@ -84,6 +84,34 @@ impl FpkApp {
         });
     }
 
+
+    fn start_fabric_task(&mut self) {
+        if self.busy { return; }
+        let version = self.version.trim().to_owned();
+        let instance_name = self.instance_name.trim().to_owned();
+        if version.is_empty() || instance_name.is_empty() {
+            self.status = "Instance name and Minecraft version are required.".into();
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        self.receiver = Some(rx);
+        self.busy = true;
+        self.status = "Installing Fabric Loader...".into();
+        thread::spawn(move || {
+            let result = match tokio::runtime::Runtime::new() {
+                Ok(runtime) => runtime.block_on(async {
+                    let _ = tx.send(TaskMessage::Status("Fetching Fabric Loader profile...".into()));
+                    fpk_core::install_fabric_for_instance(&version, &instance_name).await
+                        .map(|profile| {
+                            let _ = tx.send(TaskMessage::Status(format!("Fabric profile ready: {profile}")));
+                        })
+                }).map_err(|error| format!("{error:#}")),
+                Err(error) => Err(error.to_string()),
+            };
+            let _ = tx.send(TaskMessage::Finished(result));
+        });
+    }
+
     fn load_versions(&mut self) {
         if self.busy { return; }
         let (tx, rx) = mpsc::channel();
@@ -449,6 +477,7 @@ impl FpkApp {
             ui.add_space(16.0);
             ui.horizontal(|ui| {
                 if ui.add_enabled(!self.busy, egui::Button::new("Install / Repair").min_size([150.0, 40.0].into())).clicked() { self.start_task(false); }
+                if ui.add_enabled(!self.busy, egui::Button::new("Install Fabric").min_size([125.0, 40.0].into())).clicked() { self.start_fabric_task(); }
                 if Self::accent_button(ui, "▶  Play", [110.0, 40.0].into()).clicked() { self.start_task(true); }
             });
         });
