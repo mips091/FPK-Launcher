@@ -240,7 +240,14 @@ fn extract_native_archive(archive_path: &Path, destination: &Path, rules: Option
     Ok(())
 }
 
-fn java_executable() -> Result<PathBuf> {
+fn java_executable(override_path: Option<&str>) -> Result<PathBuf> {
+    if let Some(path) = override_path.map(str::trim).filter(|path| !path.is_empty()) {
+        let path = PathBuf::from(path);
+        if !path.is_file() {
+            anyhow::bail!("selected Java executable does not exist: {}", path.display());
+        }
+        return Ok(path);
+    }
     if let Some(home) = std::env::var_os("JAVA_HOME") {
         let path = PathBuf::from(home).join("bin").join(if cfg!(windows) { "java.exe" } else { "java" });
         if path.is_file() { return Ok(path); }
@@ -348,6 +355,16 @@ pub fn launch_game(version: &str, username: &str) -> Result<()> {
 
 /// Launches Minecraft with a user-selected heap size (clamped to 2–8 GiB).
 pub fn launch_game_with_memory(version: &str, username: &str, memory_gb: u8) -> Result<()> {
+    launch_game_with_runtime(version, username, memory_gb, None)
+}
+
+/// Launches Minecraft with an optional explicit Java executable path.
+pub fn launch_game_with_runtime(
+    version: &str,
+    username: &str,
+    memory_gb: u8,
+    java_path: Option<&str>,
+) -> Result<()> {
     if username.trim().is_empty() { anyhow::bail!("username must not be empty"); }
     let root = game_dir()?;
     let version_dir = root.join("versions").join(version);
@@ -427,7 +444,7 @@ pub fn launch_game_with_memory(version: &str, username: &str, memory_gb: u8) -> 
     }
     let game: Vec<String> = game.into_iter().map(expand).collect();
     let main_class = metadata.get("mainClass").and_then(|v| v.as_str()).context("version metadata has no mainClass")?;
-    let java = java_executable()?;
+    let java = java_executable(java_path)?;
     let required_java = metadata.get("javaVersion")
         .and_then(|value| value.get("majorVersion"))
         .and_then(|value| value.as_u64())
