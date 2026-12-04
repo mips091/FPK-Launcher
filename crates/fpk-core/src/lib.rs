@@ -40,6 +40,19 @@ pub fn game_dir() -> Result<PathBuf> {
     let base = dirs_path()?;
     Ok(base.join("fpk-launcher"))
 }
+
+/// Returns an isolated game directory for a named instance.
+/// The folder component is normalized to prevent path traversal.
+pub fn instance_dir(name: &str) -> Result<PathBuf> {
+    let slug: String = name.trim().chars().map(|ch| {
+        if ch.is_ascii_alphanumeric() { ch.to_ascii_lowercase() }
+        else if ch.is_whitespace() || ch == '-' || ch == '_' { '-' }
+        else { '-' }
+    }).collect();
+    let slug = slug.trim_matches('-').to_owned();
+    let slug = if slug.is_empty() { "default".to_owned() } else { slug };
+    Ok(game_dir()?.join("instances").join(slug))
+}
 fn dirs_path() -> Result<PathBuf> {
     #[cfg(target_os = "windows")]
     { return Ok(PathBuf::from(std::env::var_os("APPDATA").context("APPDATA not set")?)); }
@@ -55,10 +68,17 @@ pub async fn fetch_manifest() -> Result<Manifest> {
 }
 
 pub async fn install_client(version: &str) -> Result<PathBuf> {
+    install_client_in_root(version, game_dir()?).await
+}
+
+pub async fn install_client_for_instance(version: &str, instance_name: &str) -> Result<PathBuf> {
+    install_client_in_root(version, instance_dir(instance_name)?).await
+}
+
+async fn install_client_in_root(version: &str, root: PathBuf) -> Result<PathBuf> {
     let manifest = fetch_manifest().await?;
     let entry = manifest.versions.iter().find(|v| v.id == version)
         .context("version not found in Mojang manifest")?;
-    let root = game_dir()?;
     let version_dir = root.join("versions").join(version);
     tokio::fs::create_dir_all(&version_dir).await?;
     let metadata: serde_json::Value = reqwest::get(&entry.url).await?.error_for_status()?.json().await?;
@@ -145,7 +165,14 @@ async fn download_checked(client: &reqwest::Client, url: &str, target: &Path, sh
 /// Resolve the asset index, asset objects, and library artifacts listed in Mojang's
 /// version metadata. The launcher deliberately stores them in the standard game layout.
 pub async fn install_runtime_files(version: &str) -> Result<()> {
-    let root = game_dir()?;
+    install_runtime_files_in_root(version, game_dir()?).await
+}
+
+pub async fn install_runtime_files_for_instance(version: &str, instance_name: &str) -> Result<()> {
+    install_runtime_files_in_root(version, instance_dir(instance_name)?).await
+}
+
+async fn install_runtime_files_in_root(version: &str, root: PathBuf) -> Result<()> {
     let client = reqwest::Client::builder()
         .pool_max_idle_per_host(32)
         .timeout(std::time::Duration::from_secs(120))
@@ -365,8 +392,28 @@ pub fn launch_game_with_runtime(
     memory_gb: u8,
     java_path: Option<&str>,
 ) -> Result<()> {
+    launch_game_in_root(version, username, memory_gb, java_path, game_dir()?)
+}
+
+/// Launches an instance using its own versions, assets, libraries, natives and logs.
+pub fn launch_game_for_instance(
+    version: &str,
+    username: &str,
+    memory_gb: u8,
+    java_path: Option<&str>,
+    instance_name: &str,
+) -> Result<()> {
+    launch_game_in_root(version, username, memory_gb, java_path, instance_dir(instance_name)?)
+}
+
+fn launch_game_in_root(
+    version: &str,
+    username: &str,
+    memory_gb: u8,
+    java_path: Option<&str>,
+    root: PathBuf,
+) -> Result<()> {
     if username.trim().is_empty() { anyhow::bail!("username must not be empty"); }
-    let root = game_dir()?;
     let version_dir = root.join("versions").join(version);
     let metadata_path = version_dir.join(format!("{version}.json"));
     let metadata: serde_json::Value = serde_json::from_slice(
