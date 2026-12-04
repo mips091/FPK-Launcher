@@ -299,6 +299,23 @@ fn fabric_maven_artifact_path(name: &str) -> Result<Option<String>> {
 /// Installs the latest stable Fabric Loader profile into an isolated instance.
 /// The vanilla game version must already be installed in that instance.
 pub async fn install_fabric_for_instance(game_version: &str, instance_name: &str) -> Result<String> {
+    install_fabric_profile_for_instance(game_version, instance_name, None).await
+}
+
+/// Installs a specific Fabric Loader version required by a modpack.
+pub async fn install_fabric_version_for_instance(
+    game_version: &str,
+    loader_version: &str,
+    instance_name: &str,
+) -> Result<String> {
+    install_fabric_profile_for_instance(game_version, instance_name, Some(loader_version)).await
+}
+
+async fn install_fabric_profile_for_instance(
+    game_version: &str,
+    instance_name: &str,
+    requested_loader: Option<&str>,
+) -> Result<String> {
     let root = instance_dir(instance_name)?;
     let vanilla_json_path = root.join("versions").join(game_version).join(format!("{game_version}.json"));
     let vanilla_jar_path = root.join("versions").join(game_version).join(format!("{game_version}.jar"));
@@ -315,10 +332,16 @@ pub async fn install_fabric_for_instance(game_version: &str, instance_name: &str
     let loader_versions: serde_json::Value = client.get(versions_url).send().await?
         .error_for_status()?.json().await.context("invalid Fabric loader version list")?;
     let builds = loader_versions.as_array().context("Fabric loader version list is not an array")?;
-    let selected = builds.iter().find(|item| {
-        item.get("loader").and_then(|loader| loader.get("stable")).and_then(|v| v.as_bool()) == Some(true)
-    }).or_else(|| builds.first())
-        .context("Fabric has no loader build for this Minecraft version")?;
+    let selected = if let Some(requested) = requested_loader {
+        builds.iter().find(|item| {
+            item.get("loader").and_then(|loader| loader.get("version")).and_then(|v| v.as_str()) == Some(requested)
+        }).context("the exact Fabric Loader version required by this modpack is unavailable")?
+    } else {
+        builds.iter().find(|item| {
+            item.get("loader").and_then(|loader| loader.get("stable")).and_then(|v| v.as_bool()) == Some(true)
+        }).or_else(|| builds.first())
+            .context("Fabric has no loader build for this Minecraft version")?
+    };
     let loader_version = selected.get("loader").and_then(|loader| loader.get("version"))
         .and_then(|value| value.as_str())
         .context("Fabric loader response has no version")?.to_owned();
@@ -605,15 +628,7 @@ pub async fn install_modrinth_modpack_for_instance(
     install_client_for_instance(&game_version, instance_name).await?;
     install_runtime_files_for_instance(&game_version, instance_name).await?;
     let selected_profile = if let Some(expected_loader) = fabric_version {
-        let installed_profile = install_fabric_for_instance(&game_version, instance_name).await?;
-        let installed_loader = installed_profile
-            .strip_prefix("fabric-loader-")
-            .and_then(|tail| tail.split_once('-').map(|(loader, _)| loader))
-            .context("could not parse installed Fabric profile ID")?;
-        if installed_loader != expected_loader {
-            anyhow::bail!("requested Fabric Loader {expected_loader}, but the available stable build is {installed_loader}");
-        }
-        installed_profile
+        install_fabric_version_for_instance(&game_version, &expected_loader, instance_name).await?
     } else {
         game_version.clone()
     };
