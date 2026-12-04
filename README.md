@@ -16,7 +16,7 @@ A Minecraft Java Edition launcher prototype built with Rust, targeting **Minecra
 - Saves the selected Minecraft version, offline username, instance name, memory allocation, and optional Java executable path in `config.json`.
 - Checks the Java runtime version against the version requirement in Mojang metadata before launching.
 - Supports selecting a specific Java executable in GUI Settings; an empty path uses `JAVA_HOME` or `PATH`.
-- Uses the platform data directory; set `FPK_HOME` to override it.
+- Uses the platform data directory; set `FPK_HOME` to override it.\n- Provides an Instances page to create instance folders and switch the active instance from the GUI.
 
 ## Build
 ```sh
@@ -29,7 +29,7 @@ Run the desktop GUI with:
 cargo run --release -p fpk-gui
 ```
 
-The GUI currently provides version selection, install/repair, and an offline-profile Play action. Preferences are saved automatically to `config.json` in the launcher data directory. In Settings, set **Java executable path** to a full path such as `/usr/lib/jvm/java-21-openjdk/bin/java`; leave it blank to use `JAVA_HOME` or Java from `PATH`. The launcher checks that the selected runtime meets the Minecraft version's minimum Java major version.
+The GUI currently provides version selection, install/repair, an instance manager for creating and switching isolated game folders, and an offline-profile Play action. Preferences are saved automatically to `config.json` in the launcher data directory. In Settings, set **Java executable path** to a full path such as `/usr/lib/jvm/java-21-openjdk/bin/java`; leave it blank to use `JAVA_HOME` or Java from `PATH`. The launcher checks that the selected runtime meets the Minecraft version's minimum Java major version.
 
 ## CLI
 ```sh
