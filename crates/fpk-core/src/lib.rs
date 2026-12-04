@@ -269,6 +269,33 @@ fn extract_native_archive(archive_path: &Path, destination: &Path, rules: Option
 }
 
 
+
+fn fabric_maven_artifact_path(name: &str) -> Result<Option<String>> {
+    let (coordinate, extension) = name.split_once('@').unwrap_or((name, "jar"));
+    let parts: Vec<&str> = coordinate.split(':').collect();
+    if !(3..=4).contains(&parts.len()) || extension.is_empty() { return Ok(None); }
+    let (group, artifact, version) = (parts[0], parts[1], parts[2]);
+    let classifier = parts.get(3).copied();
+    let unsafe_segment = |part: &str| {
+        part.is_empty() || part.contains('/') || part.contains('\\') || part == "." || part == ".."
+    };
+    if [group, artifact, version].iter().any(|part| unsafe_segment(part))
+        || classifier.is_some_and(unsafe_segment)
+        || unsafe_segment(extension)
+    {
+        anyhow::bail!("unsafe Maven coordinate: {name}");
+    }
+    let mut relative = format!("{}/{}/{}/{}-{}", group.replace('.', "/"), artifact, version, artifact, version);
+    if let Some(classifier) = classifier { relative.push_str(&format!("-{classifier}")); }
+    relative.push('.');
+    relative.push_str(extension);
+    let relative_path = Path::new(&relative);
+    if relative_path.is_absolute() || relative_path.components().any(|component| !matches!(component, std::path::Component::Normal(_))) {
+        anyhow::bail!("unsafe Maven artifact path: {name}");
+    }
+    Ok(Some(relative))
+}
+
 /// Installs the latest stable Fabric Loader profile into an isolated instance.
 /// The vanilla game version must already be installed in that instance.
 pub async fn install_fabric_for_instance(game_version: &str, instance_name: &str) -> Result<String> {
@@ -311,28 +338,7 @@ pub async fn install_fabric_for_instance(game_version: &str, instance_name: &str
     if let Some(libraries) = fabric.get("libraries").and_then(|v| v.as_array()) {
         for library in libraries {
             let Some(name) = library.get("name").and_then(|v| v.as_str()) else { continue };
-            let (coordinate, extension) = name.split_once('@').unwrap_or((name, "jar"));
-            let parts: Vec<&str> = coordinate.split(':').collect();
-            if !(3..=4).contains(&parts.len()) || extension.is_empty() { continue; }
-            let (group, artifact, version) = (parts[0], parts[1], parts[2]);
-            let classifier = parts.get(3).copied();
-            if [group, artifact, version].iter().any(|part| part.is_empty() || part.contains('/') || part.contains('\\') || *part == "." || *part == "..") {
-                anyhow::bail!("unsafe Maven coordinate in Fabric profile: {name}");
-            }
-            if classifier.is_some_and(|part| part.is_empty() || part.contains('/') || part.contains('\\') || part == "." || part == "..") {
-                anyhow::bail!("unsafe Maven classifier in Fabric profile: {name}");
-            }
-            if extension.contains('/') || extension.contains('\\') || extension == "." || extension == ".." {
-                anyhow::bail!("unsafe Maven extension in Fabric profile: {name}");
-            }
-            let mut relative = format!("{}/{}/{}/{}-{}", group.replace('.', "/"), artifact, version, artifact, version);
-            if let Some(classifier) = classifier { relative.push_str(&format!("-{classifier}")); }
-            relative.push('.');
-            relative.push_str(extension);
-            let relative_path = Path::new(&relative);
-            if relative_path.is_absolute() || relative_path.components().any(|component| !matches!(component, std::path::Component::Normal(_))) {
-                anyhow::bail!("unsafe Maven artifact path in Fabric profile: {name}");
-            }
+            let Some(relative) = fabric_maven_artifact_path(name)? else { continue };
             let base_url = library.get("url").and_then(|v| v.as_str())
                 .unwrap_or("https://maven.fabricmc.net/");
             let base_url = format!("{}/", base_url.trim_end_matches('/'));
@@ -676,3 +682,28 @@ mod instance_tests {
         assert_eq!(instance_slug("  "), "default");
     }
 }
+
+#[cfg(test)]
+mod fabric_artifact_tests {
+    use super::fabric_maven_artifact_path;
+
+    #[test]
+    fn builds_standard_maven_artifact_paths() {
+        assert_eq!(
+            fabric_maven_artifact_path("net.fabricmc:fabric-loader:0.18.4").unwrap(),
+            Some("net/fabricmc/fabric-loader/0.18.4/fabric-loader-0.18.4.jar".to_owned())
+        );
+        assert_eq!(
+            fabric_maven_artifact_path("org.example:runtime:1.2.3:natives-linux@zip").unwrap(),
+            Some("org/example/runtime/1.2.3/runtime-1.2.3-natives-linux.zip".to_owned())
+        );
+    }
+
+    #[test]
+    fn rejects_unsafe_maven_coordinates() {
+        assert!(fabric_maven_artifact_path("org.example:../../escape:1.0").is_err());
+        assert!(fabric_maven_artifact_path("org.example:artifact:../escape").is_err());
+        assert!(fabric_maven_artifact_path("org.example:artifact:1.0:../escape").is_err());
+    }
+}
+
