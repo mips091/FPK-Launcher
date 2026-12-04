@@ -390,6 +390,109 @@ pub async fn install_fabric_for_instance(game_version: &str, instance_name: &str
     Ok(profile_id)
 }
 
+#[derive(Debug, Clone, Deserialize)]
+pub struct ModrinthProject {
+    pub project_id: String,
+    pub title: String,
+    pub description: String,
+    pub slug: String,
+    pub downloads: u64,
+    pub icon_url: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ModrinthSearchResponse {
+    hits: Vec<ModrinthProject>,
+}
+
+/// Searches Modrinth for Fabric projects compatible with the selected Minecraft version.
+pub async fn search_modrinth_fabric_mods(query: &str, game_version: &str) -> Result<Vec<ModrinthProject>> {
+    let query = query.trim();
+    if query.is_empty() {
+        anyhow::bail!("enter a mod name to search");
+    }
+    let client = reqwest::Client::builder()
+        .user_agent("FPK-Launcher/0.1.0 (https://github.com/mips091/FPK-Launcher)")
+        .timeout(std::time::Duration::from_secs(30))
+        .build()?;
+    let facets = serde_json::json!([
+        [format!("versions:{game_version}")],
+        ["categories:fabric"]
+    ]).to_string();
+    let response: ModrinthSearchResponse = client
+        .get("https://api.modrinth.com/v2/search")
+        .query(&[("query", query), ("facets", facets.as_str()), ("limit", "12")])
+        .send().await?
+        .error_for_status()?
+        .json().await.context("invalid Modrinth search response")?;
+    Ok(response.hits)
+}
+
+/// Downloads the newest Fabric-compatible version of a Modrinth project into an instance.
+pub async fn install_modrinth_fabric_mod_for_instance(
+    project_id: &str,
+    game_version: &str,
+    instance_name: &str,
+) -> Result<String> {
+    if project_id.is_empty() || !project_id.chars().all(|ch| ch.is_ascii_alphanumeric()) {
+        anyhow::bail!("invalid Modrinth project ID");
+    }
+    let client = reqwest::Client::builder()
+        .user_agent("FPK-Launcher/0.1.0 (https://github.com/mips091/FPK-Launcher)")
+        .timeout(std::time::Duration::from_secs(120))
+        .build()?;
+    let game_versions = serde_json::to_string(&[game_version])?;
+    let loaders = serde_json::to_string(&["fabric"])?;
+    let endpoint = format!("https://api.modrinth.com/v2/project/{project_id}/version");
+    let versions: Vec<serde_json::Value> = client.get(endpoint)
+        .query(&[("game_versions", game_versions.as_str()), ("loaders", loaders.as_str())])
+        .send().await?
+        .error_for_status()?
+        .json().await.context("invalid Modrinth project version response")?;
+    let selected = versions.first().context("no Fabric version supports this Minecraft version")?;
+    let files = selected.get("files").and_then(|value| value.as_array())
+        .context("Modrinth version has no files")?;
+    let file = files.iter().find(|item| item.get("primary").and_then(|v| v.as_bool()) == Some(true))
+        .or_else(|| files.first())
+        .context("Modrinth version has no downloadable file")?;
+    let filename = file.get("filename").and_then(|value| value.as_str())
+        .context("Modrinth file has no filename")?;
+    if !filename.to_ascii_lowercase().ends_with(".jar")
+        || filename.contains('/') || filename.contains('\\') || filename == "." || filename == ".."
+    {
+        anyhow::bail!("Modrinth returned an unsafe or non-JAR filename");
+    }
+    let url = file.get("url").and_then(|value| value.as_str())
+        .context("Modrinth file has no download URL")?;
+    let parsed_url = reqwest::Url::parse(url)?;
+    if parsed_url.scheme() != "https" {
+        anyhow::bail!("refusing a non-HTTPS mod download URL");
+    }
+    let expected_sha1 = file.get("hashes").and_then(|value| value.get("sha1"))
+        .and_then(|value| value.as_str());
+    let expected_size = file.get("size").and_then(|value| value.as_u64());
+    let bytes = client.get(parsed_url).send().await?.error_for_status()?.bytes().await?;
+    if let Some(size) = expected_size {
+        if bytes.len() as u64 != size { anyhow::bail!("Modrinth download size mismatch"); }
+    }
+    if let Some(expected) = expected_sha1 {
+        let actual = hex::encode(Sha1::digest(&bytes));
+        if actual != expected.to_ascii_lowercase() {
+            anyhow::bail!("Modrinth mod SHA-1 verification failed");
+        }
+    }
+    let mods_dir = instance_dir(instance_name)?.join("mods");
+    tokio::fs::create_dir_all(&mods_dir).await?;
+    let destination = mods_dir.join(filename);
+    if destination.exists() {
+        anyhow::bail!("{} is already installed in this instance", filename);
+    }
+    let temporary = destination.with_extension("jar.part");
+    tokio::fs::write(&temporary, &bytes).await?;
+    tokio::fs::rename(&temporary, &destination).await?;
+    Ok(filename.to_owned())
+}
+
 fn java_executable(override_path: Option<&str>) -> Result<PathBuf> {
     if let Some(path) = override_path.map(str::trim).filter(|path| !path.is_empty()) {
         let path = PathBuf::from(path);
