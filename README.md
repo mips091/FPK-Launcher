@@ -21,6 +21,7 @@ A Minecraft Java Edition launcher prototype built with Rust, targeting **Minecra
 - Installs the latest stable Fabric Loader profile for the selected Minecraft version in the active isolated instance.
 - Downloads Fabric Maven libraries and merges Fabric launch metadata with the matching vanilla version.
 - Provides a per-instance Mods page to copy and remove local mod JAR files.
+- Searches Modrinth for Fabric projects compatible with the selected Minecraft version and installs verified JAR downloads into the active instance.
 
 ## Build
 ```sh
@@ -33,7 +34,7 @@ Run the desktop GUI with:
 cargo run --release -p fpk-gui
 ```
 
-The GUI currently provides version selection, install/repair, Fabric installation, an instance manager for creating and switching isolated game folders, a per-instance Mods page, and an offline-profile Play action. Preferences are saved automatically to `config.json` in the launcher data directory. In Settings, set **Java executable path** to a full path such as `/usr/lib/jvm/java-21-openjdk/bin/java`; leave it blank to use `JAVA_HOME` or Java from `PATH`. The launcher checks that the selected runtime meets the Minecraft version's minimum Java major version.
+The GUI currently provides version selection, install/repair, Fabric installation, an instance manager for creating and switching isolated game folders, a per-instance Mods page with Modrinth Fabric mod search and installation, and an offline-profile Play action. Preferences are saved automatically to `config.json` in the launcher data directory. In Settings, set **Java executable path** to a full path such as `/usr/lib/jvm/java-21-openjdk/bin/java`; leave it blank to use `JAVA_HOME` or Java from `PATH`. The launcher checks that the selected runtime meets the Minecraft version's minimum Java major version.
 
 ## CLI
 ```sh
@@ -62,4 +63,4 @@ The GUI stores each named instance under `<FPK_HOME>/instances/<instance-name>/`
 3. Click **Install Fabric**. FPK fetches the latest stable compatible Fabric Loader build and installs its libraries into the active instance.
 4. Open **Mods** to copy local `.jar` files into that instance's `mods` folder, then launch the selected Fabric profile.
 
-Fabric installation is currently available through the GUI for the active instance. The Mods page manages local JAR files only; it does not automatically resolve mod dependencies or download Fabric API. Mods must match the selected Minecraft and Fabric versions. Microsoft account authentication is still not implemented, and the launcher currently uses an offline profile.
+Fabric installation is currently available through the GUI for the active instance. The Mods page can search and install Fabric-compatible Modrinth projects for the selected Minecraft version, and can also copy local JAR files. It does not automatically resolve dependencies or install required companion mods such as Fabric API. Review each mod's project page and dependencies before launching. Microsoft account authentication is still not implemented, and the launcher currently uses an offline profile.
