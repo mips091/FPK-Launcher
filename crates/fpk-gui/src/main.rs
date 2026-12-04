@@ -10,7 +10,7 @@ const PANEL_2: egui::Color32 = egui::Color32::from_rgb(36, 40, 48);
 const GREEN: egui::Color32 = egui::Color32::from_rgb(231, 171, 83);
 const MUTED: egui::Color32 = egui::Color32::from_rgb(158, 164, 176);
 
-enum TaskMessage { Status(String), Versions(Result<Vec<(String, String)>, String>), ModSearch(Result<Vec<fpk_core::ModrinthProject>, String>), ModInstalled(String), ModpackInstalled(String), ProfileInstalled(String), Finished(Result<(), String>) }
+enum TaskMessage { Status(String), Versions(Result<Vec<(String, String)>, String>), ModSearch(Result<Vec<fpk_core::ModrinthProject>, String>), ModpackSearch(Result<Vec<fpk_core::ModrinthProject>, String>), ModInstalled(String), ModpackInstalled(String), ProfileInstalled(String), Finished(Result<(), String>) }
 
 struct FpkApp {
     version: String,
@@ -26,6 +26,8 @@ struct FpkApp {
     mod_source_path: String,
     mod_search_query: String,
     modpack_source_path: String,
+    modpack_search_query: String,
+    modpack_search_results: Vec<fpk_core::ModrinthProject>,
     mod_search_results: Vec<fpk_core::ModrinthProject>,
     available_versions: Vec<(String, String)>,
 }
@@ -47,6 +49,8 @@ impl Default for FpkApp {
             mod_source_path: String::new(),
             mod_search_query: String::new(),
             modpack_source_path: String::new(),
+            modpack_search_query: String::new(),
+            modpack_search_results: Vec::new(),
             mod_search_results: Vec::new(),
             available_versions: Vec::new(),
         }
@@ -169,6 +173,47 @@ impl FpkApp {
         });
     }
 
+    fn start_modpack_search(&mut self) {
+        if self.busy { return; }
+        let query = self.modpack_search_query.trim().to_owned();
+        let version = self.selected_game_version();
+        if query.is_empty() { self.status = "Enter a modpack name to search Modrinth.".into(); return; }
+        let (tx, rx) = mpsc::channel();
+        self.receiver = Some(rx);
+        self.busy = true;
+        self.status = "Searching Modrinth modpacks...".into();
+        thread::spawn(move || {
+            let result = match tokio::runtime::Runtime::new() {
+                Ok(runtime) => runtime.block_on(fpk_core::search_modrinth_modpacks(&query, &version))
+                    .map_err(|error| format!("{error:#}")),
+                Err(error) => Err(error.to_string()),
+            };
+            let _ = tx.send(TaskMessage::ModpackSearch(result));
+            let _ = tx.send(TaskMessage::Finished(Ok(())));
+        });
+    }
+
+    fn start_modpack_project_install(&mut self, project_id: String, title: String) {
+        if self.busy { return; }
+        let version = self.selected_game_version();
+        let instance_name = self.instance_name.trim().to_owned();
+        let (tx, rx) = mpsc::channel();
+        self.receiver = Some(rx);
+        self.busy = true;
+        self.status = format!("Downloading and installing {title}...");
+        thread::spawn(move || {
+            let result = match tokio::runtime::Runtime::new() {
+                Ok(runtime) => runtime.block_on(
+                    fpk_core::download_and_install_modrinth_modpack_for_instance(&project_id, &version, &instance_name)
+                ).map(|summary| {
+                    let _ = tx.send(TaskMessage::ModpackInstalled(summary));
+                }).map_err(|error| format!("{error:#}")),
+                Err(error) => Err(error.to_string()),
+            };
+            let _ = tx.send(TaskMessage::Finished(result));
+        });
+    }
+
     fn start_modpack_install(&mut self, archive_path: std::path::PathBuf) {
         if self.busy { return; }
         let instance_name = self.instance_name.trim().to_owned();
@@ -229,6 +274,11 @@ impl FpkApp {
                         self.status = format!("Found {} compatible Modrinth projects.", self.mod_search_results.len());
                     }
                     TaskMessage::ModSearch(Err(error)) => self.status = format!("Modrinth search failed: {error}"),
+                    TaskMessage::ModpackSearch(Ok(results)) => {
+                        self.modpack_search_results = results;
+                        self.status = format!("Found {} compatible Modrinth modpacks.", self.modpack_search_results.len());
+                    }
+                    TaskMessage::ModpackSearch(Err(error)) => self.status = format!("Modrinth modpack search failed: {error}"),
                     TaskMessage::ModInstalled(filename) => self.status = format!("Installed Modrinth mod: {filename}"),
                     TaskMessage::ModpackInstalled(summary) => {
                         if let Some((profile, count)) = summary.split_once('|') {
@@ -497,6 +547,32 @@ impl FpkApp {
             });
             ui.label(egui::RichText::new("Add local JAR files, search Modrinth for Fabric mods, or import a .mrpack modpack into this instance.").size(10.0).color(MUTED));
             ui.add_space(18.0);
+            ui.heading("Discover Modrinth modpacks");
+            ui.horizontal(|ui| {
+                ui.add_sized([360.0, 32.0], egui::TextEdit::singleline(&mut self.modpack_search_query).hint_text("Search modpacks (e.g. Better MC)"));
+                if ui.add_enabled(!self.busy, egui::Button::new("Search packs")).clicked() {
+                    self.start_modpack_search();
+                }
+            });
+            let mut install_pack: Option<(String, String)> = None;
+            for pack in &self.modpack_search_results {
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.label(egui::RichText::new(&pack.title).strong().color(egui::Color32::WHITE));
+                        ui.label(egui::RichText::new(format!("{} downloads · {}", pack.downloads, pack.description)).size(10.0).color(MUTED));
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.add_enabled(!self.busy, egui::Button::new("Install pack")).clicked() {
+                            install_pack = Some((pack.project_id.clone(), pack.title.clone()));
+                        }
+                    });
+                });
+                ui.separator();
+            }
+            if let Some((project_id, title)) = install_pack {
+                self.start_modpack_project_install(project_id, title);
+            }
+            ui.add_space(16.0);
             ui.heading("Install Modrinth modpack");
             ui.horizontal(|ui| {
                 ui.add_sized([420.0, 32.0], egui::TextEdit::singleline(&mut self.modpack_source_path).hint_text("/path/to/modpack.mrpack"));
