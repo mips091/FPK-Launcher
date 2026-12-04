@@ -8,6 +8,8 @@ pub struct LauncherConfig {
     pub version: String,
     pub username: String,
     pub instance_name: String,
+    #[serde(default = "default_memory_gb")]
+    pub memory_gb: u8,
 }
 
 impl Default for LauncherConfig {
@@ -16,9 +18,12 @@ impl Default for LauncherConfig {
             version: "26.3".into(),
             username: "Player".into(),
             instance_name: "Survival".into(),
+            memory_gb: default_memory_gb(),
         }
     }
 }
+
+fn default_memory_gb() -> u8 { 4 }
 
 fn config_path() -> Result<PathBuf> {
     Ok(crate::game_dir()?.join("config.json"))
@@ -70,6 +75,7 @@ mod tests {
             version: "1.21.11".into(),
             username: "Alex".into(),
             instance_name: "Test world".into(),
+            memory_gb: 6,
         };
         let encoded = serde_json::to_string(&config).unwrap();
         let decoded: LauncherConfig = serde_json::from_str(&encoded).unwrap();
