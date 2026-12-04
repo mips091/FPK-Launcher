@@ -282,20 +282,23 @@ pub async fn install_fabric_for_instance(game_version: &str, instance_name: &str
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(60))
         .build()?;
-    let versions_url = format!("https://meta.fabricmc.net/v2/versions/loader/{game_version}");
-    let loader_versions: serde_json::Value = client.get(&versions_url).send().await?
+    let mut versions_url = reqwest::Url::parse("https://meta.fabricmc.net/")?;
+    versions_url.path_segments_mut().map_err(|_| anyhow::anyhow!("invalid Fabric API URL"))?
+        .extend(["v2", "versions", "loader", game_version]);
+    let loader_versions: serde_json::Value = client.get(versions_url).send().await?
         .error_for_status()?.json().await.context("invalid Fabric loader version list")?;
-    let loader_version = loader_versions.as_array()
-        .and_then(|items| items.first())
-        .and_then(|item| item.get("loader"))
-        .and_then(|loader| loader.get("version"))
+    let builds = loader_versions.as_array().context("Fabric loader version list is not an array")?;
+    let selected = builds.iter().find(|item| {
+        item.get("loader").and_then(|loader| loader.get("stable")).and_then(|v| v.as_bool()) == Some(true)
+    }).or_else(|| builds.first())
+        .context("Fabric has no loader build for this Minecraft version")?;
+    let loader_version = selected.get("loader").and_then(|loader| loader.get("version"))
         .and_then(|value| value.as_str())
-        .context("Fabric has no loader build for this Minecraft version")?
-        .to_owned();
+        .context("Fabric loader response has no version")?.to_owned();
 
-    let profile_url = format!(
-        "https://meta.fabricmc.net/v2/versions/loader/{game_version}/{loader_version}/profile/json"
-    );
+    let mut profile_url = reqwest::Url::parse("https://meta.fabricmc.net/")?;
+    profile_url.path_segments_mut().map_err(|_| anyhow::anyhow!("invalid Fabric API URL"))?
+        .extend(["v2", "versions", "loader", game_version, &loader_version, "profile", "json"]);
     let fabric: serde_json::Value = client.get(&profile_url).send().await?
         .error_for_status()?.json().await.context("invalid Fabric installer profile")?;
     let mut combined: serde_json::Value =
@@ -310,13 +313,26 @@ pub async fn install_fabric_for_instance(game_version: &str, instance_name: &str
             let Some(name) = library.get("name").and_then(|v| v.as_str()) else { continue };
             let (coordinate, extension) = name.split_once('@').unwrap_or((name, "jar"));
             let parts: Vec<&str> = coordinate.split(':').collect();
-            if parts.len() < 3 { continue; }
+            if !(3..=4).contains(&parts.len()) || extension.is_empty() { continue; }
             let (group, artifact, version) = (parts[0], parts[1], parts[2]);
             let classifier = parts.get(3).copied();
+            if [group, artifact, version].iter().any(|part| part.is_empty() || part.contains('/') || part.contains('\\') || *part == "." || *part == "..") {
+                anyhow::bail!("unsafe Maven coordinate in Fabric profile: {name}");
+            }
+            if classifier.is_some_and(|part| part.is_empty() || part.contains('/') || part.contains('\\') || part == "." || part == "..") {
+                anyhow::bail!("unsafe Maven classifier in Fabric profile: {name}");
+            }
+            if extension.contains('/') || extension.contains('\\') || extension == "." || extension == ".." {
+                anyhow::bail!("unsafe Maven extension in Fabric profile: {name}");
+            }
             let mut relative = format!("{}/{}/{}/{}-{}", group.replace('.', "/"), artifact, version, artifact, version);
             if let Some(classifier) = classifier { relative.push_str(&format!("-{classifier}")); }
             relative.push('.');
             relative.push_str(extension);
+            let relative_path = Path::new(&relative);
+            if relative_path.is_absolute() || relative_path.components().any(|component| !matches!(component, std::path::Component::Normal(_))) {
+                anyhow::bail!("unsafe Maven artifact path in Fabric profile: {name}");
+            }
             let base_url = library.get("url").and_then(|v| v.as_str())
                 .unwrap_or("https://maven.fabricmc.net/");
             let base_url = format!("{}/", base_url.trim_end_matches('/'));
