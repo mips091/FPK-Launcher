@@ -229,7 +229,7 @@ impl FpkApp {
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new("INSTALLED INSTANCES").size(12.0).strong().color(MUTED));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(egui::RichText::new("1 profile").size(12.0).color(MUTED));
+                let count = fpk_core::game_dir().ok().and_then(|path| std::fs::read_dir(path.join("instances")).ok()).map(|entries| entries.filter_map(Result::ok).filter(|entry| entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false)).count()).unwrap_or(0);\n                ui.label(egui::RichText::new(format!("{count} profiles")).size(12.0).color(MUTED));
             });
         });
         ui.add_space(10.0);
@@ -260,6 +260,70 @@ impl FpkApp {
         ui.horizontal(|ui| {
             if ui.add_sized([170.0, 42.0], egui::Button::new("Add instance").fill(PANEL_2)).clicked() { self.selected_page = 4; }
             if ui.add_sized([170.0, 42.0], egui::Button::new("Install / repair").fill(PANEL_2)).clicked() { self.start_task(false); }
+        });
+    }
+
+    fn draw_instances(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(24.0);
+        ui.heading("Your instances");
+        ui.label(egui::RichText::new("Each instance keeps its own Minecraft files, worlds, mods and settings folder.").color(MUTED));
+        ui.add_space(16.0);
+
+        let instances_root = fpk_core::game_dir().map(|path| path.join("instances"));
+        let mut names = match instances_root {
+            Ok(path) => {
+                let _ = std::fs::create_dir_all(&path);
+                std::fs::read_dir(path).map(|entries| entries.filter_map(|entry| {
+                    let entry = entry.ok()?;
+                    if !entry.file_type().ok()?.is_dir() { return None; }
+                    Some(entry.file_name().to_string_lossy().into_owned())
+                }).collect::<Vec<_>>()).unwrap_or_default()
+            }
+            Err(_) => Vec::new(),
+        };
+        names.sort();
+        let mut activate: Option<String> = None;
+        egui::Frame::group(ui.style()).fill(PANEL).show(ui, |ui| {
+            ui.set_min_width(560.0);
+            if names.is_empty() {
+                ui.label(egui::RichText::new("No instances yet. Create one to get started.").color(MUTED));
+            }
+            for name in &names {
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.label(egui::RichText::new(name).strong().color(egui::Color32::WHITE));
+                        ui.label(egui::RichText::new(if name == &self.instance_name { "Active instance" } else { "Separate game directory" }).size(10.0).color(MUTED));
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if name != &self.instance_name && ui.button("Select").clicked() {
+                            activate = Some(name.clone());
+                        } else if name == &self.instance_name {
+                            ui.label(egui::RichText::new("Selected").color(GREEN));
+                        }
+                    });
+                });
+                ui.separator();
+            }
+        });
+        if let Some(name) = activate {
+            self.instance_name = name;
+            self.status = "Instance selected. Install or Play to use it.".into();
+        }
+        ui.add_space(16.0);
+        ui.horizontal(|ui| {
+            if Self::accent_button(ui, "＋  Create instance", [170.0, 40.0].into()).clicked() {
+                let base = "New Instance";
+                let mut candidate = base.to_owned();
+                let mut suffix = 2;
+                while names.iter().any(|existing| existing == &candidate.to_lowercase().replace(' ', "-")) {
+                    candidate = format!("{base} {suffix}");
+                    suffix += 1;
+                }
+                self.instance_name = candidate;
+                self.selected_page = 4;
+                self.status = "Name your new instance, choose a Minecraft version, then Install / Repair.".into();
+            }
+            if ui.button("Open settings").clicked() { self.selected_page = 4; }
         });
     }
 
