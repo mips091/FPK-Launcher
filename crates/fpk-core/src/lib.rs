@@ -492,17 +492,34 @@ fn install_modrinth_project_recursive<'a>(
             versions.into_iter().next().context("no Fabric version supports this Minecraft version")?
         };
 
+        let supports_game = selected.get("game_versions").and_then(|value| value.as_array())
+            .is_some_and(|items| items.iter().any(|item| item.as_str() == Some(game_version)));
+        let supports_fabric = selected.get("loaders").and_then(|value| value.as_array())
+            .is_some_and(|items| items.iter().any(|item| item.as_str() == Some("fabric")));
+        if !supports_game || !supports_fabric {
+            anyhow::bail!("selected Modrinth dependency version is not compatible with Minecraft {game_version} and Fabric");
+        }
+
         let dependencies = selected.get("dependencies").and_then(|value| value.as_array());
         if let Some(dependencies) = dependencies {
             for dependency in dependencies {
                 let required = dependency.get("dependency_type").and_then(|value| value.as_str()) == Some("required");
                 if !required { continue; }
-                let Some(dependency_project) = dependency.get("project_id").and_then(|value| value.as_str()) else {
+                let dependency_version = dependency.get("version_id").and_then(|value| value.as_str());
+                let dependency_project = if let Some(project) = dependency.get("project_id").and_then(|value| value.as_str()) {
+                    project.to_owned()
+                } else if let Some(version_id) = dependency_version {
+                    let version_data: serde_json::Value = client
+                        .get(format!("https://api.modrinth.com/v2/version/{version_id}"))
+                        .send().await?.error_for_status()?
+                        .json().await.context("invalid Modrinth dependency version response")?;
+                    version_data.get("project_id").and_then(|value| value.as_str())
+                        .context("Modrinth dependency version has no project ID")?.to_owned()
+                } else {
                     continue;
                 };
-                let dependency_version = dependency.get("version_id").and_then(|value| value.as_str());
                 install_modrinth_project_recursive(
-                    client, dependency_project, dependency_version, game_version,
+                    client, &dependency_project, dependency_version, game_version,
                     mods_dir, visited, installed, depth + 1
                 ).await?;
             }
