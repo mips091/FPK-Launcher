@@ -16,7 +16,8 @@ A Minecraft Java Edition launcher prototype built with Rust, targeting **Minecra
 - Saves the selected Minecraft version, offline username, instance name, memory allocation, and optional Java executable path in `config.json`.
 - Checks the Java runtime version against the version requirement in Mojang metadata before launching.
 - Supports selecting a specific Java executable in GUI Settings; an empty path uses `JAVA_HOME` or `PATH`.
-- Uses the platform data directory; set `FPK_HOME` to override it.\n- Provides an Instances page to create instance folders and switch the active instance from the GUI.
+- Uses the platform data directory; set `FPK_HOME` to override it.
+- Provides an Instances page to create instance folders and switch the active instance from the GUI.
 
 ## Build
 ```sh
