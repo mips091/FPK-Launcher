@@ -10,7 +10,7 @@ const PANEL_2: egui::Color32 = egui::Color32::from_rgb(36, 40, 48);
 const GREEN: egui::Color32 = egui::Color32::from_rgb(231, 171, 83);
 const MUTED: egui::Color32 = egui::Color32::from_rgb(158, 164, 176);
 
-enum TaskMessage { Status(String), Versions(Result<Vec<(String, String)>, String>), ModSearch(Result<Vec<fpk_core::ModrinthProject>, String>), ModInstalled(String), ProfileInstalled(String), Finished(Result<(), String>) }
+enum TaskMessage { Status(String), Versions(Result<Vec<(String, String)>, String>), ModSearch(Result<Vec<fpk_core::ModrinthProject>, String>), ModInstalled(String), ModpackInstalled(String), ProfileInstalled(String), Finished(Result<(), String>) }
 
 struct FpkApp {
     version: String,
@@ -25,6 +25,7 @@ struct FpkApp {
     java_path: String,
     mod_source_path: String,
     mod_search_query: String,
+    modpack_source_path: String,
     mod_search_results: Vec<fpk_core::ModrinthProject>,
     available_versions: Vec<(String, String)>,
 }
@@ -45,6 +46,7 @@ impl Default for FpkApp {
             java_path: config.java_path,
             mod_source_path: String::new(),
             mod_search_query: String::new(),
+            modpack_source_path: String::new(),
             mod_search_results: Vec::new(),
             available_versions: Vec::new(),
         }
@@ -167,6 +169,26 @@ impl FpkApp {
         });
     }
 
+    fn start_modpack_install(&mut self, archive_path: std::path::PathBuf) {
+        if self.busy { return; }
+        let instance_name = self.instance_name.trim().to_owned();
+        let (tx, rx) = mpsc::channel();
+        self.receiver = Some(rx);
+        self.busy = true;
+        self.status = "Installing Modrinth modpack into the active instance...".into();
+        thread::spawn(move || {
+            let result = match tokio::runtime::Runtime::new() {
+                Ok(runtime) => runtime.block_on(
+                    fpk_core::install_modrinth_modpack_for_instance(&archive_path, &instance_name)
+                ).map(|summary| {
+                    let _ = tx.send(TaskMessage::ModpackInstalled(summary));
+                }).map_err(|error| format!("{error:#}")),
+                Err(error) => Err(error.to_string()),
+            };
+            let _ = tx.send(TaskMessage::Finished(result));
+        });
+    }
+
     fn load_versions(&mut self) {
         if self.busy { return; }
         let (tx, rx) = mpsc::channel();
@@ -208,6 +230,14 @@ impl FpkApp {
                     }
                     TaskMessage::ModSearch(Err(error)) => self.status = format!("Modrinth search failed: {error}"),
                     TaskMessage::ModInstalled(filename) => self.status = format!("Installed Modrinth mod: {filename}"),
+                    TaskMessage::ModpackInstalled(summary) => {
+                        if let Some((profile, count)) = summary.split_once('|') {
+                            self.version = profile.to_owned();
+                            self.status = format!("Modpack installed: {count} files. Active profile: {profile}");
+                        } else {
+                            self.status = summary;
+                        }
+                    },
                     TaskMessage::ProfileInstalled(profile) => {
                         self.version = profile.clone();
                         self.status = format!("Fabric installed and selected: {profile}");
@@ -465,7 +495,22 @@ impl FpkApp {
                     }
                 }
             });
-            ui.label(egui::RichText::new("Add local JAR files, or search Modrinth for Fabric-compatible mods. Install Fabric first and make sure each mod matches this instance's Minecraft version.").size(10.0).color(MUTED));
+            ui.label(egui::RichText::new("Add local JAR files, search Modrinth for Fabric mods, or import a .mrpack modpack into this instance.").size(10.0).color(MUTED));
+            ui.add_space(18.0);
+            ui.heading("Install Modrinth modpack");
+            ui.horizontal(|ui| {
+                ui.add_sized([420.0, 32.0], egui::TextEdit::singleline(&mut self.modpack_source_path).hint_text("/path/to/modpack.mrpack"));
+                if ui.add_enabled(!self.busy, egui::Button::new("Install pack")).clicked() {
+                    let path = std::path::PathBuf::from(self.modpack_source_path.trim());
+                    if path.extension().and_then(|ext| ext.to_str()) != Some("mrpack") || !path.is_file() {
+                        self.status = "Select an existing .mrpack file.".into();
+                    } else {
+                        self.start_modpack_install(path);
+                        self.modpack_source_path.clear();
+                    }
+                }
+            });
+            ui.label(egui::RichText::new("Imports client files and overrides, installs the required Minecraft/Fabric version, and skips server-only files. Forge/NeoForge packs are not supported yet.").size(10.0).color(MUTED));
             ui.add_space(18.0);
             ui.heading("Discover Fabric mods on Modrinth");
             ui.horizontal(|ui| {
