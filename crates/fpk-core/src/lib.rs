@@ -43,15 +43,16 @@ pub fn game_dir() -> Result<PathBuf> {
 
 /// Returns an isolated game directory for a named instance.
 /// The folder component is normalized to prevent path traversal.
-pub fn instance_dir(name: &str) -> Result<PathBuf> {
+fn instance_slug(name: &str) -> String {
     let slug: String = name.trim().chars().map(|ch| {
-        if ch.is_ascii_alphanumeric() { ch.to_ascii_lowercase() }
-        else if ch.is_whitespace() || ch == '-' || ch == '_' { '-' }
-        else { '-' }
+        if ch.is_ascii_alphanumeric() { ch.to_ascii_lowercase() } else { '-' }
     }).collect();
     let slug = slug.trim_matches('-').to_owned();
-    let slug = if slug.is_empty() { "default".to_owned() } else { slug };
-    Ok(game_dir()?.join("instances").join(slug))
+    if slug.is_empty() { "default".to_owned() } else { slug }
+}
+
+pub fn instance_dir(name: &str) -> Result<PathBuf> {
+    Ok(game_dir()?.join("instances").join(instance_slug(name)))
 }
 fn dirs_path() -> Result<PathBuf> {
     #[cfg(target_os = "windows")]
@@ -544,5 +545,18 @@ mod java_version_tests {
     #[test]
     fn rejects_unrecognized_java_version_output() {
         assert_eq!(parse_java_major("not a java version"), None);
+    }
+}
+
+
+#[cfg(test)]
+mod instance_tests {
+    use super::instance_slug;
+
+    #[test]
+    fn instance_names_become_safe_folder_names() {
+        assert_eq!(instance_slug("Survival World"), "survival-world");
+        assert_eq!(instance_slug("../../Outside"), "outside");
+        assert_eq!(instance_slug("  "), "default");
     }
 }
