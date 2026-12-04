@@ -13,6 +13,7 @@ A Minecraft Java Edition launcher prototype built with Rust, targeting **Minecra
 - Adds an initial Java process launcher using Mojang's JVM/game arguments and an offline profile.
 - Revalidates cached assets and libraries before reusing them.
 - Defaults the install command to Minecraft Java 26.3.
+- Saves the selected Minecraft version, offline username, and instance name in `config.json`.
 - Uses the platform data directory; set `FPK_HOME` to override it.
 
 ## Build
@@ -26,7 +27,7 @@ Run the desktop GUI with:
 cargo run --release -p fpk-gui
 ```
 
-The GUI currently provides version selection, install/repair, and an offline-profile Play action.
+The GUI currently provides version selection, install/repair, and an offline-profile Play action. Preferences are saved automatically to `config.json` in the launcher data directory.
 
 ## CLI
 ```sh
