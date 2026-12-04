@@ -10,7 +10,7 @@ const PANEL_2: egui::Color32 = egui::Color32::from_rgb(36, 40, 48);
 const GREEN: egui::Color32 = egui::Color32::from_rgb(231, 171, 83);
 const MUTED: egui::Color32 = egui::Color32::from_rgb(158, 164, 176);
 
-enum TaskMessage { Status(String), Versions(Result<Vec<(String, String)>, String>), ProfileInstalled(String), Finished(Result<(), String>) }
+enum TaskMessage { Status(String), Versions(Result<Vec<(String, String)>, String>), ModSearch(Result<Vec<fpk_core::ModrinthProject>, String>), ModInstalled(String), ProfileInstalled(String), Finished(Result<(), String>) }
 
 struct FpkApp {
     version: String,
@@ -24,6 +24,8 @@ struct FpkApp {
     memory_gb: u8,
     java_path: String,
     mod_source_path: String,
+    mod_search_query: String,
+    mod_search_results: Vec<fpk_core::ModrinthProject>,
     available_versions: Vec<(String, String)>,
 }
 
@@ -42,6 +44,8 @@ impl Default for FpkApp {
             memory_gb: config.memory_gb.clamp(2, 8),
             java_path: config.java_path,
             mod_source_path: String::new(),
+            mod_search_query: String::new(),
+            mod_search_results: Vec::new(),
             available_versions: Vec::new(),
         }
     }
@@ -112,6 +116,57 @@ impl FpkApp {
         });
     }
 
+
+    fn selected_game_version(&self) -> String {
+        self.version.strip_prefix("fabric-loader-")
+            .and_then(|rest| rest.split_once('-').map(|(_, game)| game.to_owned()))
+            .unwrap_or_else(|| self.version.clone())
+    }
+
+    fn start_mod_search(&mut self) {
+        if self.busy { return; }
+        let query = self.mod_search_query.trim().to_owned();
+        let version = self.selected_game_version();
+        if query.is_empty() {
+            self.status = "Enter a mod name to search Modrinth.".into();
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        self.receiver = Some(rx);
+        self.busy = true;
+        self.status = "Searching Modrinth for compatible Fabric mods...".into();
+        thread::spawn(move || {
+            let result = match tokio::runtime::Runtime::new() {
+                Ok(runtime) => runtime.block_on(fpk_core::search_modrinth_fabric_mods(&query, &version))
+                    .map_err(|error| format!("{error:#}")),
+                Err(error) => Err(error.to_string()),
+            };
+            let _ = tx.send(TaskMessage::ModSearch(result));
+            let _ = tx.send(TaskMessage::Finished(Ok(())));
+        });
+    }
+
+    fn start_mod_install(&mut self, project_id: String, title: String) {
+        if self.busy { return; }
+        let version = self.selected_game_version();
+        let instance_name = self.instance_name.trim().to_owned();
+        let (tx, rx) = mpsc::channel();
+        self.receiver = Some(rx);
+        self.busy = true;
+        self.status = format!("Installing {title} from Modrinth...");
+        thread::spawn(move || {
+            let result = match tokio::runtime::Runtime::new() {
+                Ok(runtime) => runtime.block_on(
+                    fpk_core::install_modrinth_fabric_mod_for_instance(&project_id, &version, &instance_name)
+                ).map(|filename| {
+                    let _ = tx.send(TaskMessage::ModInstalled(filename));
+                }).map_err(|error| format!("{error:#}")),
+                Err(error) => Err(error.to_string()),
+            };
+            let _ = tx.send(TaskMessage::Finished(result));
+        });
+    }
+
     fn load_versions(&mut self) {
         if self.busy { return; }
         let (tx, rx) = mpsc::channel();
@@ -147,6 +202,12 @@ impl FpkApp {
                         self.status = format!("Loaded {} versions from Mojang.", self.available_versions.len());
                     }
                     TaskMessage::Versions(Err(e)) => self.status = format!("Could not load versions: {e}"),
+                    TaskMessage::ModSearch(Ok(results)) => {
+                        self.mod_search_results = results;
+                        self.status = format!("Found {} compatible Modrinth projects.", self.mod_search_results.len());
+                    }
+                    TaskMessage::ModSearch(Err(error)) => self.status = format!("Modrinth search failed: {error}"),
+                    TaskMessage::ModInstalled(filename) => self.status = format!("Installed Modrinth mod: {filename}"),
                     TaskMessage::ProfileInstalled(profile) => {
                         self.version = profile.clone();
                         self.status = format!("Fabric installed and selected: {profile}");
@@ -404,7 +465,33 @@ impl FpkApp {
                     }
                 }
             });
-            ui.label(egui::RichText::new("Add local Fabric/Forge/NeoForge-compatible mod JARs. FPK currently copies files; it does not resolve dependencies or install mod loaders.").size(10.0).color(MUTED));
+            ui.label(egui::RichText::new("Add local JAR files, or search Modrinth for Fabric-compatible mods. Install Fabric first and make sure each mod matches this instance's Minecraft version.").size(10.0).color(MUTED));
+            ui.add_space(18.0);
+            ui.heading("Discover Fabric mods on Modrinth");
+            ui.horizontal(|ui| {
+                ui.add_sized([360.0, 32.0], egui::TextEdit::singleline(&mut self.mod_search_query).hint_text("Search mods (e.g. Sodium)"));
+                if ui.add_enabled(!self.busy, egui::Button::new("Search")).clicked() {
+                    self.start_mod_search();
+                }
+            });
+            let mut install_project: Option<(String, String)> = None;
+            for project in &self.mod_search_results {
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.label(egui::RichText::new(&project.title).strong().color(egui::Color32::WHITE));
+                        ui.label(egui::RichText::new(format!("{} downloads · {}", project.downloads, project.description)).size(10.0).color(MUTED));
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.add_enabled(!self.busy, egui::Button::new("Install")).clicked() {
+                            install_project = Some((project.project_id.clone(), project.title.clone()));
+                        }
+                    });
+                });
+                ui.separator();
+            }
+            if let Some((project_id, title)) = install_project {
+                self.start_mod_install(project_id, title);
+            }
             ui.add_space(18.0);
             ui.heading("Installed mods");
             let mut jars = std::fs::read_dir(dir).map(|entries| entries.filter_map(Result::ok).map(|entry| entry.path()).filter(|path| path.is_file() && path.extension().and_then(|ext| ext.to_str()) == Some("jar")).collect::<Vec<_>>()).unwrap_or_default();
