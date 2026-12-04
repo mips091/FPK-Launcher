@@ -9,7 +9,7 @@ const PANEL_2: egui::Color32 = egui::Color32::from_rgb(36, 40, 48);
 const GREEN: egui::Color32 = egui::Color32::from_rgb(231, 171, 83);
 const MUTED: egui::Color32 = egui::Color32::from_rgb(158, 164, 176);
 
-enum TaskMessage { Status(String), Finished(Result<(), String>) }
+enum TaskMessage { Status(String), Versions(Result<Vec<(String, String)>, String>), Finished(Result<(), String>) }
 
 struct FpkApp {
     version: String,
@@ -20,6 +20,7 @@ struct FpkApp {
     selected_page: usize,
     search: String,
     instance_name: String,
+    available_versions: Vec<(String, String)>,
 }
 
 impl Default for FpkApp {
@@ -33,6 +34,7 @@ impl Default for FpkApp {
             selected_page: 0,
             search: String::new(),
             instance_name: "Survival".into(),
+            available_versions: Vec::new(),
         }
     }
 }
@@ -69,12 +71,41 @@ impl FpkApp {
         });
     }
 
+    fn load_versions(&mut self) {
+        if self.busy { return; }
+        let (tx, rx) = mpsc::channel();
+        self.receiver = Some(rx);
+        self.busy = true;
+        self.status = "Fetching official Mojang version list...".into();
+        thread::spawn(move || {
+            let result = match tokio::runtime::Runtime::new() {
+                Ok(runtime) => runtime.block_on(async {
+                    let manifest = fpk_core::fetch_manifest().await?;
+                    let versions = fpk_core::list_versions(&manifest, "all")
+                        .iter()
+                        .take(150)
+                        .map(|entry| (entry.id.clone(), entry.kind.clone()))
+                        .collect::<Vec<_>>();
+                    Ok::<_, anyhow::Error>(versions)
+                }).map_err(|e| format!("{e:#}")),
+                Err(e) => Err(e.to_string()),
+            };
+            let _ = tx.send(TaskMessage::Versions(result));
+            let _ = tx.send(TaskMessage::Finished(Ok(())));
+        });
+    }
+
     fn poll_task(&mut self) {
         let mut finished = false;
         if let Some(rx) = &self.receiver {
             while let Ok(message) = rx.try_recv() {
                 match message {
                     TaskMessage::Status(s) => self.status = s,
+                    TaskMessage::Versions(Ok(versions)) => {
+                        self.available_versions = versions;
+                        self.status = format!("Loaded {} versions from Mojang.", self.available_versions.len());
+                    }
+                    TaskMessage::Versions(Err(e)) => self.status = format!("Could not load versions: {e}"),
                     TaskMessage::Finished(Ok(())) => { self.status = "Task completed successfully.".into(); finished = true; }
                     TaskMessage::Finished(Err(e)) => { self.status = format!("Error: {e}"); finished = true; }
                 }
@@ -231,8 +262,28 @@ impl FpkApp {
             ui.label("Instance name");
             ui.text_edit_singleline(&mut self.instance_name);
             ui.add_space(12.0);
-            ui.label("Minecraft version");
-            ui.text_edit_singleline(&mut self.version);
+            ui.horizontal(|ui| {
+                ui.label("Minecraft version");
+                if ui.add_enabled(!self.busy, egui::Button::new("Refresh list")).clicked() {
+                    self.load_versions();
+                }
+            });
+            if self.available_versions.is_empty() {
+                ui.horizontal(|ui| {
+                    ui.add_sized([180.0, 30.0], egui::TextEdit::singleline(&mut self.version));
+                    ui.label(egui::RichText::new("Enter a version ID or refresh the Mojang list").size(10.0).color(MUTED));
+                });
+            } else {
+                egui::ComboBox::from_id_salt("minecraft_version")
+                    .selected_text(&self.version)
+                    .width(220.0)
+                    .show_ui(ui, |ui| {
+                        for (id, kind) in &self.available_versions {
+                            ui.selectable_value(&mut self.version, id.clone(), format!("{id}  ·  {kind}"));
+                        }
+                    });
+                ui.label(egui::RichText::new(format!("{} versions loaded · Mojang official manifest", self.available_versions.len())).size(10.0).color(MUTED));
+            }
             ui.add_space(12.0);
             ui.label("Offline username (temporary)");
             ui.text_edit_singleline(&mut self.username);
