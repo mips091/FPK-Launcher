@@ -145,7 +145,7 @@ impl FpkApp {
             });
             ui.add_space(30.0);
             for (i, (icon, label)) in [("", "Library"), ("", "Discover"), ("", "Instances"), ("", "Mods"), ("", "Downloads"), ("", "Settings")].iter().enumerate() {
-                let page = match i { 5 => 4, _ => i };
+                let page = match i { 4 => 5, 5 => 4, _ => i };
                 let selected = self.selected_page == page;
                 let fill = if selected { egui::Color32::from_rgb(54, 43, 30) } else { BG };
                 let color = if selected { GREEN } else { MUTED };
