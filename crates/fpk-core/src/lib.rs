@@ -268,6 +268,106 @@ fn extract_native_archive(archive_path: &Path, destination: &Path, rules: Option
     Ok(())
 }
 
+
+/// Installs the latest stable Fabric Loader profile into an isolated instance.
+/// The vanilla game version must already be installed in that instance.
+pub async fn install_fabric_for_instance(game_version: &str, instance_name: &str) -> Result<String> {
+    let root = instance_dir(instance_name)?;
+    let vanilla_json_path = root.join("versions").join(game_version).join(format!("{game_version}.json"));
+    let vanilla_jar_path = root.join("versions").join(game_version).join(format!("{game_version}.jar"));
+    if !vanilla_json_path.is_file() || !vanilla_jar_path.is_file() {
+        anyhow::bail!("install the vanilla Minecraft version first");
+    }
+
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(60))
+        .build()?;
+    let versions_url = format!("https://meta.fabricmc.net/v2/versions/loader/{game_version}");
+    let loader_versions: serde_json::Value = client.get(&versions_url).send().await?
+        .error_for_status()?.json().await.context("invalid Fabric loader version list")?;
+    let loader_version = loader_versions.as_array()
+        .and_then(|items| items.first())
+        .and_then(|item| item.get("loader"))
+        .and_then(|loader| loader.get("version"))
+        .and_then(|value| value.as_str())
+        .context("Fabric has no loader build for this Minecraft version")?
+        .to_owned();
+
+    let profile_url = format!(
+        "https://meta.fabricmc.net/v2/versions/loader/{game_version}/{loader_version}/profile/json"
+    );
+    let fabric: serde_json::Value = client.get(&profile_url).send().await?
+        .error_for_status()?.json().await.context("invalid Fabric installer profile")?;
+    let mut combined: serde_json::Value =
+        serde_json::from_slice(&tokio::fs::read(&vanilla_json_path).await?)?;
+    let fabric_main = fabric.get("mainClass").and_then(|v| v.as_str())
+        .context("Fabric profile has no mainClass")?.to_owned();
+
+    // Fabric's profile uses Maven coordinates rather than Mojang's downloads.artifact shape.
+    let mut fabric_libraries = Vec::new();
+    if let Some(libraries) = fabric.get("libraries").and_then(|v| v.as_array()) {
+        for library in libraries {
+            let Some(name) = library.get("name").and_then(|v| v.as_str()) else { continue };
+            let (coordinate, extension) = name.split_once('@').unwrap_or((name, "jar"));
+            let parts: Vec<&str> = coordinate.split(':').collect();
+            if parts.len() < 3 { continue; }
+            let (group, artifact, version) = (parts[0], parts[1], parts[2]);
+            let classifier = parts.get(3).copied();
+            let mut relative = format!("{}/{}/{}/{}-{}", group.replace('.', "/"), artifact, version, artifact, version);
+            if let Some(classifier) = classifier { relative.push_str(&format!("-{classifier}")); }
+            relative.push('.');
+            relative.push_str(extension);
+            let base_url = library.get("url").and_then(|v| v.as_str())
+                .unwrap_or("https://maven.fabricmc.net/");
+            let base_url = format!("{}/", base_url.trim_end_matches('/'));
+            let artifact_url = format!("{base_url}{relative}");
+            fabric_libraries.push(serde_json::json!({
+                "name": name,
+                "downloads": {
+                    "artifact": {
+                        "path": relative,
+                        "url": artifact_url
+                    }
+                }
+            }));
+        }
+    }
+
+    let base_libraries = combined.get("libraries").and_then(|v| v.as_array())
+        .cloned().unwrap_or_default();
+    let mut merged_libraries = base_libraries;
+    merged_libraries.extend(fabric_libraries);
+    combined["libraries"] = serde_json::Value::Array(merged_libraries);
+
+    if let Some(fabric_args) = fabric.get("arguments").and_then(|v| v.as_object()) {
+        let mut merged_args = combined.get("arguments").and_then(|v| v.as_object())
+            .cloned().unwrap_or_default();
+        for key in ["jvm", "game"] {
+            if let Some(extra) = fabric_args.get(key).and_then(|v| v.as_array()) {
+                let entry = merged_args.entry(key.to_owned())
+                    .or_insert_with(|| serde_json::Value::Array(Vec::new()));
+                if let Some(existing) = entry.as_array_mut() { existing.extend(extra.iter().cloned()); }
+            }
+        }
+        combined["arguments"] = serde_json::Value::Object(merged_args);
+    }
+    combined["mainClass"] = serde_json::Value::String(fabric_main);
+
+    let profile_id = format!("fabric-loader-{loader_version}-{game_version}");
+    combined["id"] = serde_json::Value::String(profile_id.clone());
+    let version_dir = root.join("versions").join(&profile_id);
+    tokio::fs::create_dir_all(&version_dir).await?;
+    tokio::fs::write(
+        version_dir.join(format!("{profile_id}.json")),
+        serde_json::to_vec_pretty(&combined)?
+    ).await?;
+    tokio::fs::copy(&vanilla_jar_path, version_dir.join(format!("{profile_id}.jar"))).await?;
+
+    install_runtime_files_in_root(&profile_id, root).await
+        .context("could not download Fabric libraries and Minecraft runtime files")?;
+    Ok(profile_id)
+}
+
 fn java_executable(override_path: Option<&str>) -> Result<PathBuf> {
     if let Some(path) = override_path.map(str::trim).filter(|path| !path.is_empty()) {
         let path = PathBuf::from(path);
