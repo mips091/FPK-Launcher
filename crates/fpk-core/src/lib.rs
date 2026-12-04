@@ -144,16 +144,41 @@ async fn download_checked(client: &reqwest::Client, url: &str, target: &Path, sh
         if size_ok && hash_ok { return Ok(()); }
         tokio::fs::remove_file(target).await.context("remove invalid cached download")?;
     }
-    let bytes = client.get(url).send().await?.error_for_status()?.bytes().await?;
-    if let Some(expected) = size {
-        if bytes.len() as u64 != expected { anyhow::bail!("download size mismatch for {}", target.display()); }
-    }
-    if let Some(expected) = sha1 {
-        let actual = hex::encode(Sha1::digest(&bytes));
-        if actual != expected.to_ascii_lowercase() {
-            anyhow::bail!("SHA-1 mismatch for {}", target.display());
+    // Retry transient network failures: asset CDN requests can time out on slower connections.
+    let mut last_error = None;
+    let mut downloaded = None;
+    for attempt in 0..4 {
+        match client.get(url).send().await {
+            Ok(response) => match response.error_for_status() {
+                Ok(response) => match response.bytes().await {
+                    Ok(bytes) => {
+                        let size_ok = size.map_or(true, |expected| bytes.len() as u64 == expected);
+                        let hash_ok = sha1.map_or(true, |expected| {
+                            hex::encode(Sha1::digest(&bytes)) == expected.to_ascii_lowercase()
+                        });
+                        if size_ok && hash_ok {
+                            downloaded = Some(bytes);
+                            break;
+                        }
+                        last_error = Some(anyhow::anyhow!(
+                            "download verification failed for {} (size or SHA-1 mismatch)",
+                            target.display()
+                        ));
+                    }
+                    Err(error) => last_error = Some(error.into()),
+                },
+                Err(error) => last_error = Some(error.into()),
+            },
+            Err(error) => last_error = Some(error.into()),
+        }
+        if attempt < 3 {
+            tokio::time::sleep(std::time::Duration::from_secs(2_u64 << attempt)).await;
         }
     }
+    let bytes = downloaded.ok_or_else(|| {
+        last_error.unwrap_or_else(|| anyhow::anyhow!("download failed for {}", target.display()))
+            .context(format!("failed to download {} after 4 attempts", target.display()))
+    })?;
     if let Some(parent) = target.parent() { tokio::fs::create_dir_all(parent).await?; }
     let temporary = target.with_extension("fpk-part");
     let mut file = std::fs::File::create(&temporary)?;
@@ -175,8 +200,9 @@ pub async fn install_runtime_files_for_instance(version: &str, instance_name: &s
 
 async fn install_runtime_files_in_root(version: &str, root: PathBuf) -> Result<()> {
     let client = reqwest::Client::builder()
-        .pool_max_idle_per_host(32)
-        .timeout(std::time::Duration::from_secs(120))
+        .pool_max_idle_per_host(16)
+        .connect_timeout(std::time::Duration::from_secs(30))
+        .timeout(std::time::Duration::from_secs(300))
         .build()?;
     let metadata_path = root.join("versions").join(version).join(format!("{version}.json"));
     let raw = tokio::fs::read(&metadata_path).await
@@ -201,7 +227,7 @@ async fn install_runtime_files_in_root(version: &str, root: PathBuf) -> Result<(
             }
         });
         stream::iter(downloads)
-            .buffer_unordered(16)
+            .buffer_unordered(8)
             .try_collect::<Vec<_>>()
             .await
             .context("one or more asset downloads failed")?;
