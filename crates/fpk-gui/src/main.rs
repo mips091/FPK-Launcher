@@ -52,6 +52,8 @@ impl FpkApp {
         let username = self.username.trim().to_owned();
         let memory_gb = self.memory_gb;
         let java_path = self.java_path.trim().to_owned();
+        let instance_name = self.instance_name.trim().to_owned();
+        if instance_name.is_empty() { self.status = "Instance name cannot be empty.".into(); return; }
         if version.is_empty() { self.status = "Version cannot be empty.".into(); return; }
         if launch && username.is_empty() { self.status = "Username cannot be empty.".into(); return; }
 
@@ -64,14 +66,14 @@ impl FpkApp {
             let result = if launch {
                 let _ = tx.send(TaskMessage::Status("Launching with temporary offline profile...".into()));
                 let selected_java = if java_path.is_empty() { None } else { Some(java_path.as_str()) };
-                fpk_core::launch_game_with_runtime(&version, &username, memory_gb, selected_java).map_err(|e| format!("{e:#}"))
+                fpk_core::launch_game_for_instance(&version, &username, memory_gb, selected_java, &instance_name).map_err(|e| format!("{e:#}"))
             } else {
                 let _ = tx.send(TaskMessage::Status("Downloading Minecraft client...".into()));
                 match tokio::runtime::Runtime::new() {
                     Ok(runtime) => runtime.block_on(async {
-                        fpk_core::install_client(&version).await?;
+                        fpk_core::install_client_for_instance(&version, &instance_name).await?;
                         let _ = tx.send(TaskMessage::Status("Downloading assets and libraries (up to 16 at once)...".into()));
-                        fpk_core::install_runtime_files(&version).await
+                        fpk_core::install_runtime_files_for_instance(&version, &instance_name).await
                     }).map_err(|e| format!("{e:#}")),
                     Err(e) => Err(e.to_string()),
                 }
