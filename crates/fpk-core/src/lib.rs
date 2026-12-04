@@ -4,7 +4,7 @@ use anyhow::{Context, Result};
 use futures_util::stream::{self, StreamExt, TryStreamExt};
 use serde::Deserialize;
 use sha1::{Digest, Sha1};
-use std::{path::{Path, PathBuf}, io::Write};
+use std::{path::{Path, PathBuf}, io::{Read, Write}};
 
 const MANIFEST_URL: &str = "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json";
 
@@ -568,6 +568,145 @@ fn install_modrinth_project_recursive<'a>(
         installed.push(filename.to_owned());
         Ok(())
     })
+}
+
+
+/// Installs a client-side Modrinth .mrpack into the selected isolated instance.
+/// Supports vanilla and Fabric modpacks; server-only files and overrides are skipped.
+pub async fn install_modrinth_modpack_for_instance(
+    archive_path: &Path,
+    instance_name: &str,
+) -> Result<String> {
+    let root = instance_dir(instance_name)?;
+    let file = std::fs::File::open(archive_path)
+        .with_context(|| format!("cannot open modpack archive: {}", archive_path.display()))?;
+    let mut archive = zip::ZipArchive::new(file).context("invalid .mrpack ZIP archive")?;
+    let mut index_bytes = Vec::new();
+    archive.by_name("modrinth.index.json")
+        .context("this archive is missing modrinth.index.json")?
+        .read_to_end(&mut index_bytes)?;
+    let index: serde_json::Value = serde_json::from_slice(&index_bytes)
+        .context("invalid Modrinth modpack index")?;
+    if index.get("formatVersion").and_then(|v| v.as_u64()) != Some(1)
+        || index.get("game").and_then(|v| v.as_str()) != Some("minecraft")
+    {
+        anyhow::bail!("unsupported Modrinth modpack format or game");
+    }
+    let dependencies = index.get("dependencies").and_then(|v| v.as_object())
+        .context("modpack has no dependencies section")?;
+    let game_version = dependencies.get("minecraft").and_then(|v| v.as_str())
+        .context("modpack does not declare a Minecraft version")?.to_owned();
+    let fabric_version = dependencies.get("fabric-loader").and_then(|v| v.as_str()).map(str::to_owned);
+    if dependencies.contains_key("forge") || dependencies.contains_key("neoforge") {
+        anyhow::bail!("this FPK build supports vanilla and Fabric modpacks; Forge/NeoForge packs are not supported yet");
+    }
+
+    // Prepare the exact game and loader version before adding pack files.
+    install_client_for_instance(&game_version, instance_name).await?;
+    install_runtime_files_for_instance(&game_version, instance_name).await?;
+    let selected_profile = if let Some(expected_loader) = fabric_version {
+        let installed_profile = install_fabric_for_instance(&game_version, instance_name).await?;
+        let installed_loader = installed_profile
+            .strip_prefix("fabric-loader-")
+            .and_then(|tail| tail.split_once('-').map(|(loader, _)| loader))
+            .context("could not parse installed Fabric profile ID")?;
+        if installed_loader != expected_loader {
+            anyhow::bail!("requested Fabric Loader {expected_loader}, but the available stable build is {installed_loader}");
+        }
+        installed_profile
+    } else {
+        game_version.clone()
+    };
+
+    let client = reqwest::Client::builder()
+        .user_agent("FPK-Launcher/0.1.0 (https://github.com/mips091/FPK-Launcher)")
+        .timeout(std::time::Duration::from_secs(120))
+        .build()?;
+    let mut installed_files = 0usize;
+    if let Some(files) = index.get("files").and_then(|v| v.as_array()) {
+        for item in files {
+            let Some(env) = item.get("env").and_then(|v| v.get("client")).and_then(|v| v.as_str()) else {
+                continue;
+            };
+            if env == "unsupported" { continue; }
+            let relative = item.get("path").and_then(|v| v.as_str())
+                .context("modpack file has no path")?;
+            let relative_path = Path::new(relative);
+            if relative_path.is_absolute()
+                || relative_path.components().any(|part| !matches!(part, std::path::Component::Normal(_)))
+            {
+                anyhow::bail!("unsafe path in modpack index: {relative}");
+            }
+            let downloads = item.get("downloads").and_then(|v| v.as_array())
+                .context("modpack file has no download URLs")?;
+            let url = downloads.iter().filter_map(|v| v.as_str()).find(|url| {
+                reqwest::Url::parse(url).is_ok_and(|parsed| parsed.scheme() == "https")
+            }).context("modpack file has no HTTPS download URL")?;
+            let hashes = item.get("hashes").and_then(|v| v.as_object())
+                .context("modpack file has no hashes")?;
+            let sha1 = hashes.get("sha1").and_then(|v| v.as_str());
+            let sha512 = hashes.get("sha512").and_then(|v| v.as_str());
+            if sha1.is_none() && sha512.is_none() {
+                anyhow::bail!("modpack file has no supported checksum: {relative}");
+            }
+            let expected_size = item.get("fileSize").and_then(|v| v.as_u64());
+            let target = root.join(relative_path);
+            let bytes = client.get(url).send().await?.error_for_status()?.bytes().await?;
+            if let Some(size) = expected_size {
+                if bytes.len() as u64 != size {
+                    anyhow::bail!("size mismatch while downloading modpack file {relative}");
+                }
+            }
+            if let Some(expected) = sha1 {
+                if hex::encode(Sha1::digest(&bytes)) != expected.to_ascii_lowercase() {
+                    anyhow::bail!("SHA-1 mismatch while downloading modpack file {relative}");
+                }
+            }
+            if let Some(expected) = sha512 {
+                use sha2::Digest as _;
+                let actual = hex::encode(sha2::Sha512::digest(&bytes));
+                if actual != expected.to_ascii_lowercase() {
+                    anyhow::bail!("SHA-512 mismatch while downloading modpack file {relative}");
+                }
+            }
+            if let Some(parent) = target.parent() { tokio::fs::create_dir_all(parent).await?; }
+            let temporary = target.with_extension("fpk-pack-part");
+            tokio::fs::write(&temporary, &bytes).await?;
+            tokio::fs::rename(&temporary, &target).await?;
+            installed_files += 1;
+        }
+    }
+
+    // Extract only client overrides. Never extract server-overrides or arbitrary ZIP paths.
+    drop(archive);
+    let file = std::fs::File::open(archive_path)?;
+    let mut archive = zip::ZipArchive::new(file)?;
+    for prefix in ["overrides/", "client-overrides/"] {
+        for index in 0..archive.len() {
+            let mut entry = archive.by_index(index)?;
+            let name = entry.name().to_owned();
+            let Some(relative) = name.strip_prefix(prefix) else { continue };
+            if relative.is_empty() { continue; }
+            let relative_path = Path::new(relative);
+            if relative_path.is_absolute()
+                || relative_path.components().any(|part| !matches!(part, std::path::Component::Normal(_)))
+            {
+                anyhow::bail!("unsafe override path in modpack archive: {name}");
+            }
+            let target = root.join(relative_path);
+            if entry.is_dir() {
+                std::fs::create_dir_all(&target)?;
+            } else {
+                if let Some(parent) = target.parent() { std::fs::create_dir_all(parent)?; }
+                let temporary = target.with_extension("fpk-override-part");
+                let mut output = std::fs::File::create(&temporary)?;
+                std::io::copy(&mut entry, &mut output)?;
+                output.sync_all()?;
+                std::fs::rename(temporary, target)?;
+            }
+        }
+    }
+    Ok(format!("{selected_profile}|{installed_files}"))
 }
 
 fn java_executable(override_path: Option<&str>) -> Result<PathBuf> {
