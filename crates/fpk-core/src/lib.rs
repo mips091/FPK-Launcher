@@ -326,7 +326,7 @@ pub async fn install_fabric_for_instance(game_version: &str, instance_name: &str
     let mut profile_url = reqwest::Url::parse("https://meta.fabricmc.net/")?;
     profile_url.path_segments_mut().map_err(|_| anyhow::anyhow!("invalid Fabric API URL"))?
         .extend(["v2", "versions", "loader", game_version, &loader_version, "profile", "json"]);
-    let fabric: serde_json::Value = client.get(&profile_url).send().await?
+    let fabric: serde_json::Value = client.get(profile_url).send().await?
         .error_for_status()?.json().await.context("invalid Fabric installer profile")?;
     let mut combined: serde_json::Value =
         serde_json::from_slice(&tokio::fs::read(&vanilla_json_path).await?)?;
