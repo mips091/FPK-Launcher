@@ -451,6 +451,79 @@ pub async fn search_modrinth_fabric_mods(query: &str, game_version: &str) -> Res
     Ok(response.hits)
 }
 
+
+/// Searches Modrinth for modpacks that target the selected Minecraft version.
+pub async fn search_modrinth_modpacks(query: &str, game_version: &str) -> Result<Vec<ModrinthProject>> {
+    let query = query.trim();
+    if query.is_empty() { anyhow::bail!("enter a modpack name to search"); }
+    let client = reqwest::Client::builder()
+        .user_agent("FPK-Launcher/0.1.0 (https://github.com/mips091/FPK-Launcher)")
+        .timeout(std::time::Duration::from_secs(30))
+        .build()?;
+    let facets = serde_json::json!([
+        ["project_type:modpack"],
+        [format!("versions:{game_version}")]
+    ]).to_string();
+    let response: ModrinthSearchResponse = client.get("https://api.modrinth.com/v2/search")
+        .query(&[("query", query), ("facets", facets.as_str()), ("limit", "12")])
+        .send().await?.error_for_status()?.json().await
+        .context("invalid Modrinth modpack search response")?;
+    Ok(response.hits)
+}
+
+/// Downloads the newest compatible .mrpack release and installs it into an isolated instance.
+pub async fn download_and_install_modrinth_modpack_for_instance(
+    project_id: &str,
+    game_version: &str,
+    instance_name: &str,
+) -> Result<String> {
+    if project_id.is_empty() || !project_id.chars().all(|ch| ch.is_ascii_alphanumeric()) {
+        anyhow::bail!("invalid Modrinth project ID");
+    }
+    let client = reqwest::Client::builder()
+        .user_agent("FPK-Launcher/0.1.0 (https://github.com/mips091/FPK-Launcher)")
+        .timeout(std::time::Duration::from_secs(180))
+        .build()?;
+    let endpoint = format!("https://api.modrinth.com/v2/project/{project_id}/version");
+    let versions: Vec<serde_json::Value> = client.get(endpoint).send().await?
+        .error_for_status()?.json().await.context("invalid Modrinth modpack versions response")?;
+    let selected = versions.into_iter().find_map(|version| {
+        let compatible = version.get("game_versions").and_then(|v| v.as_array())
+            .is_some_and(|items| items.iter().any(|item| item.as_str() == Some(game_version)));
+        if !compatible { return None; }
+        let files = version.get("files")?.as_array()?;
+        files.iter().find(|file| {
+            file.get("filename").and_then(|v| v.as_str())
+                .is_some_and(|name| name.to_ascii_lowercase().ends_with(".mrpack"))
+        }).cloned()
+    }).context("no compatible .mrpack release found for this Minecraft version")?;
+    let url = selected.get("url").and_then(|v| v.as_str())
+        .context("Modrinth modpack file has no download URL")?;
+    let parsed = reqwest::Url::parse(url)?;
+    if parsed.scheme() != "https" || parsed.host_str() != Some("cdn.modrinth.com") {
+        anyhow::bail!("Modrinth returned an unexpected modpack download host");
+    }
+    let bytes = client.get(parsed).send().await?.error_for_status()?.bytes().await?;
+    if bytes.len() > 2 * 1024 * 1024 * 1024usize {
+        anyhow::bail!("modpack archive exceeds the 2 GiB safety limit");
+    }
+    if let Some(size) = selected.get("size").and_then(|v| v.as_u64()) {
+        if bytes.len() as u64 != size { anyhow::bail!("Modrinth modpack archive size mismatch"); }
+    }
+    if let Some(expected) = selected.get("hashes").and_then(|v| v.get("sha1")).and_then(|v| v.as_str()) {
+        if hex::encode(Sha1::digest(&bytes)) != expected.to_ascii_lowercase() {
+            anyhow::bail!("Modrinth modpack archive SHA-1 mismatch");
+        }
+    }
+    let root = instance_dir(instance_name)?;
+    tokio::fs::create_dir_all(&root).await?;
+    let archive_path = root.join(".fpk-download.mrpack");
+    tokio::fs::write(&archive_path, &bytes).await?;
+    let result = install_modrinth_modpack_for_instance(&archive_path, instance_name).await;
+    let _ = tokio::fs::remove_file(&archive_path).await;
+    result
+}
+
 /// Downloads the newest Fabric-compatible version of a Modrinth project into an instance.
 pub async fn install_modrinth_fabric_mod_for_instance(
     project_id: &str,
