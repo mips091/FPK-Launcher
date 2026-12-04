@@ -260,10 +260,6 @@ fn collect_jars(directory: &Path, output: &mut Vec<String>) -> Result<()> {
 }
 
 fn rule_matches(rule: &serde_json::Value) -> bool {
-    // This offline launcher does not advertise optional launcher features
-    // (notably Quick Play). Treat every feature as false unless support is
-    // explicitly implemented, so mutually exclusive Quick Play arguments
-    // are never all passed to the game.
     if let Some(os) = rule.get("os") {
         if let Some(name) = os.get("name").and_then(|v| v.as_str()) {
             if name != "linux" { return false; }
@@ -274,7 +270,6 @@ fn rule_matches(rule: &serde_json::Value) -> bool {
     }
     if let Some(features) = rule.get("features").and_then(|v| v.as_object()) {
         for (_feature, required) in features {
-            // No optional launcher feature is currently enabled by FPK.
             if required.as_bool() != Some(false) { return false; }
         }
     }
@@ -303,7 +298,8 @@ fn append_rule_argument(value: &serde_json::Value, output: &mut Vec<String>) {
     }
 }
 
-/// Starts the installed client using Mojang's version argument metadata.
+/// Starts Minecraft as a separate process so the launcher remains responsive.
+/// Process output is written to logs/fpk-launch.log for later troubleshooting.
 /// This is an offline profile bootstrap; Microsoft account authentication is not yet included.
 pub fn launch_game(version: &str, username: &str) -> Result<()> {
     if username.trim().is_empty() { anyhow::bail!("username must not be empty"); }
@@ -359,9 +355,6 @@ pub fn launch_game(version: &str, username: &str) -> Result<()> {
     }
     let mut jvm: Vec<String> = jvm.into_iter().map(expand).collect();
 
-    // Mojang metadata normally supplies -cp and {classpath}. Keep a safe
-    // fallback because a metadata rule we do not yet understand must never
-    // cause Java to interpret the Minecraft main class without its client JAR.
     let classpath_flag = jvm.iter().position(|arg| {
         arg == "-cp" || arg == "-classpath" || arg == "--class-path"
     });
@@ -385,35 +378,27 @@ pub fn launch_game(version: &str, username: &str) -> Result<()> {
     let game: Vec<String> = game.into_iter().map(expand).collect();
     let main_class = metadata.get("mainClass").and_then(|v| v.as_str()).context("version metadata has no mainClass")?;
     let java = java_executable()?;
-    println!("Starting Minecraft {version} as offline profile '{username}'");
-    let output = std::process::Command::new(&java)
+
+    let log_dir = root.join("logs");
+    std::fs::create_dir_all(&log_dir)?;
+    let log_path = log_dir.join("fpk-launch.log");
+    let mut log_file = std::fs::File::create(&log_path)
+        .with_context(|| format!("could not create launch log at {}", log_path.display()))?;
+    writeln!(log_file, "FPK launch: Minecraft {version}, username {username}")?;
+    writeln!(log_file, "Java executable: {}", java.display())?;
+    let stderr_file = log_file.try_clone()?;
+
+    let child = std::process::Command::new(&java)
         .args(jvm)
         .arg(main_class)
         .args(game)
         .current_dir(&root)
-        .output()
+        .stdout(std::process::Stdio::from(log_file))
+        .stderr(std::process::Stdio::from(stderr_file))
+        .spawn()
         .with_context(|| format!("failed to start Java at {}; install a compatible Java runtime and ensure it is on PATH", java.display()))?;
 
-    // Preserve the JVM output so launch failures can be diagnosed from the launcher.
-    let log_dir = root.join("logs");
-    std::fs::create_dir_all(&log_dir)?;
-    let log_path = log_dir.join("fpk-launch.log");
-    let mut log = String::new();
-    log.push_str(&format!("FPK launch: Minecraft {version}, username {username}\n"));
-    log.push_str(&format!("Java executable: {}\n", java.display()));
-    log.push_str(&format!("Exit status: {}\n\n--- stdout ---\n", output.status));
-    log.push_str(&String::from_utf8_lossy(&output.stdout));
-    log.push_str("\n--- stderr ---\n");
-    log.push_str(&String::from_utf8_lossy(&output.stderr));
-    std::fs::write(&log_path, &log).with_context(|| format!("could not write launch log to {}", log_path.display()))?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let details = if !stderr.trim().is_empty() { stderr.trim() } else { stdout.trim() };
-        let tail = details.lines().rev().take(35).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n");
-        anyhow::bail!("Minecraft process exited with {}.\nLaunch log: {}\n{}", output.status, log_path.display(), tail);
-    }
-    println!("Minecraft launch log: {}", log_path.display());
+    println!("Started Minecraft {version} as offline profile '{username}' (PID {}). Log: {}",
+        child.id(), log_path.display());
     Ok(())
 }
