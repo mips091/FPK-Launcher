@@ -10,6 +10,8 @@ pub struct LauncherConfig {
     pub instance_name: String,
     #[serde(default = "default_memory_gb")]
     pub memory_gb: u8,
+    #[serde(default)]
+    pub java_path: String,
 }
 
 impl Default for LauncherConfig {
@@ -19,6 +21,7 @@ impl Default for LauncherConfig {
             username: "Player".into(),
             instance_name: "Survival".into(),
             memory_gb: default_memory_gb(),
+            java_path: String::new(),
         }
     }
 }
@@ -76,6 +79,7 @@ mod tests {
             username: "Alex".into(),
             instance_name: "Test world".into(),
             memory_gb: 6,
+            java_path: "/usr/lib/jvm/java-21/bin/java".into(),
         };
         let encoded = serde_json::to_string(&config).unwrap();
         let decoded: LauncherConfig = serde_json::from_str(&encoded).unwrap();
