@@ -1,3 +1,5 @@
+pub mod config;
+
 use anyhow::{Context, Result};
 use futures_util::stream::{self, StreamExt, TryStreamExt};
 use serde::Deserialize;
