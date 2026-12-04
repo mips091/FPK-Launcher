@@ -23,6 +23,7 @@ struct FpkApp {
     instance_name: String,
     memory_gb: u8,
     java_path: String,
+    mod_source_path: String,
     available_versions: Vec<(String, String)>,
 }
 
@@ -40,6 +41,7 @@ impl Default for FpkApp {
             instance_name: config.instance_name,
             memory_gb: config.memory_gb.clamp(2, 8),
             java_path: config.java_path,
+            mod_source_path: String::new(),
             available_versions: Vec::new(),
         }
     }
@@ -142,8 +144,8 @@ impl FpkApp {
                 });
             });
             ui.add_space(30.0);
-            for (i, (icon, label)) in [("", "Library"), ("", "Discover"), ("", "Instances"), ("", "Downloads"), ("", "Settings")].iter().enumerate() {
-                let page = if i == 4 { 4 } else { i };
+            for (i, (icon, label)) in [("", "Library"), ("", "Discover"), ("", "Instances"), ("", "Mods"), ("", "Downloads"), ("", "Settings")].iter().enumerate() {
+                let page = match i { 5 => 4, _ => i };
                 let selected = self.selected_page == page;
                 let fill = if selected { egui::Color32::from_rgb(54, 43, 30) } else { BG };
                 let color = if selected { GREEN } else { MUTED };
@@ -172,7 +174,7 @@ impl FpkApp {
             ui.horizontal_centered(|ui| {
                 ui.add_space(24.0);
                 ui.vertical(|ui| {
-                    ui.label(egui::RichText::new(match self.selected_page { 0 => "Your library", 1 => "Discover", 2 => "Instances", 3 => "Downloads", _ => "Preferences" }).size(21.0).strong().color(egui::Color32::WHITE));
+                    ui.label(egui::RichText::new(match self.selected_page { 0 => "Your library", 1 => "Discover", 2 => "Instances", 3 => "Mods", 4 => "Preferences", _ => "Downloads" }).size(21.0).strong().color(egui::Color32::WHITE));
                     ui.label(egui::RichText::new("Minecraft Java Edition  |  Offline profile").size(11.0).color(MUTED));
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -319,12 +321,83 @@ impl FpkApp {
                     candidate = format!("{base} {suffix}");
                     suffix += 1;
                 }
-                self.instance_name = candidate;
-                self.selected_page = 4;
-                self.status = "Name your new instance, choose a Minecraft version, then Install / Repair.".into();
+                match fpk_core::instance_dir(&candidate).and_then(|path| std::fs::create_dir_all(path).map_err(Into::into)) {
+                    Ok(()) => {
+                        self.instance_name = candidate;
+                        self.selected_page = 4;
+                        self.status = "Instance folder created. Choose a Minecraft version, then Install / Repair.".into();
+                    }
+                    Err(error) => self.status = format!("Could not create instance: {error:#}"),
+                }
             }
             if ui.button("Open settings").clicked() { self.selected_page = 4; }
         });
+    }
+
+
+    fn draw_mods(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(24.0);
+        ui.heading("Mods");
+        ui.label(egui::RichText::new(format!("Manage .jar mods for instance: {}", self.instance_name)).color(MUTED));
+        ui.add_space(14.0);
+        let mods_dir = fpk_core::instance_dir(&self.instance_name).map(|path| path.join("mods"));
+        if let Ok(dir) = &mods_dir {
+            if let Err(error) = std::fs::create_dir_all(dir) {
+                ui.colored_label(egui::Color32::LIGHT_RED, format!("Cannot open mods folder: {error}"));
+                return;
+            }
+            ui.horizontal(|ui| {
+                ui.label("Local mod JAR path");
+            });
+            ui.horizontal(|ui| {
+                ui.add_sized([420.0, 32.0], egui::TextEdit::singleline(&mut self.mod_source_path).hint_text("/path/to/mod.jar"));
+                if Self::accent_button(ui, "＋ Add mod", [110.0, 32.0].into()).clicked() {
+                    let source = std::path::PathBuf::from(self.mod_source_path.trim());
+                    if source.extension().and_then(|ext| ext.to_str()) != Some("jar") || !source.is_file() {
+                        self.status = "Select an existing .jar file.".into();
+                    } else if let Some(file_name) = source.file_name() {
+                        let destination = dir.join(file_name);
+                        if destination.exists() {
+                            self.status = "That mod is already installed in this instance.".into();
+                        } else {
+                            match std::fs::copy(&source, &destination) {
+                                Ok(_) => {
+                                    self.mod_source_path.clear();
+                                    self.status = format!("Added mod: {}", file_name.to_string_lossy());
+                                }
+                                Err(error) => self.status = format!("Could not add mod: {error}"),
+                            }
+                        }
+                    }
+                }
+            });
+            ui.label(egui::RichText::new("Add local Fabric/Forge/NeoForge-compatible mod JARs. FPK currently copies files; it does not resolve dependencies or install mod loaders.").size(10.0).color(MUTED));
+            ui.add_space(18.0);
+            ui.heading("Installed mods");
+            let mut jars = std::fs::read_dir(dir).map(|entries| entries.filter_map(Result::ok).map(|entry| entry.path()).filter(|path| path.is_file() && path.extension().and_then(|ext| ext.to_str()) == Some("jar")).collect::<Vec<_>>()).unwrap_or_default();
+            jars.sort();
+            if jars.is_empty() {
+                ui.label(egui::RichText::new("No mods installed in this instance.").color(MUTED));
+            }
+            let mut remove: Option<std::path::PathBuf> = None;
+            for jar in &jars {
+                ui.horizontal(|ui| {
+                    ui.label(jar.file_name().unwrap_or_default().to_string_lossy());
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button("Remove").clicked() { remove = Some(jar.clone()); }
+                    });
+                });
+                ui.separator();
+            }
+            if let Some(path) = remove {
+                match std::fs::remove_file(&path) {
+                    Ok(()) => self.status = format!("Removed mod: {}", path.file_name().unwrap_or_default().to_string_lossy()),
+                    Err(error) => self.status = format!("Could not remove mod: {error}"),
+                }
+            }
+        } else if let Err(error) = mods_dir {
+            ui.colored_label(egui::Color32::LIGHT_RED, format!("Cannot resolve instance folder: {error}"));
+        }
     }
 
     fn draw_settings(&mut self, ui: &mut egui::Ui) {
@@ -402,10 +475,12 @@ impl eframe::App for FpkApp {
             egui::ScrollArea::vertical().show(ui, |ui| {
                 match self.selected_page {
                     0 => self.draw_home(ui),
+                    2 => self.draw_instances(ui),
+                    3 => self.draw_mods(ui),
                     4 => self.draw_settings(ui),
                     _ => {
                         ui.add_space(30.0);
-                        ui.heading(match self.selected_page { 1 => "Discover", 2 => "Instances", 3 => "Downloads", _ => "Library" });
+                        ui.heading(match self.selected_page { 1 => "Discover", 2 => "Instances", 3 => "Mods", 5 => "Downloads", _ => "Library" });
                         ui.label(egui::RichText::new("This section is being built. Your installed game is available in Library.").color(MUTED));
                         if ui.button("Back to Library").clicked() { self.selected_page = 0; }
                     }
